@@ -210,7 +210,7 @@ export default class MachineMonitor extends View {
     const p2 = (n) => String(n).padStart(2, "0");
     const since = `${b.getFullYear()}-${p2(b.getMonth() + 1)}-${p2(b.getDate())} ${p2(b.getHours())}:${p2(b.getMinutes())}`;
     const gb = (v) => `${v.toFixed(1)}G`;
-    const body = v_flex().id("mm-detail-body").flex_1().min_h(0).overflow_y_scrollbar().gap(8)
+    const body = v_flex().id("mm-detail-body").flex_none().max_h(540 + s.gpus.length * 100).overflow_y_scrollbar().gap(8)
       .child(h_flex().gap(8)
         .child(this.tile(t, "Load", s.load[0].toFixed(2), `/ ${s.cores} 核`, s.loadPerCore * 100, tone(t, s.loadPerCore * 100, 70, 100)))
         .child(this.tile(t, "RAM", s.memPct, "%", s.memPct, tone(t, s.memPct, 80, 92)))
