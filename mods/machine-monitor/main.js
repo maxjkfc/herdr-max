@@ -172,6 +172,19 @@ export default class MachineMonitor extends View {
         : [div().text_size(11).text_color(t.dim).child("沒有資料（這台的 ps 不支援）")]));
   }
 
+  // One card per GPU: utilisation with a bar, VRAM and temperature when the driver reports them.
+  gpuCard(t, g, i, count) {
+    const c = tone(t, g.util, 70, 90);
+    const title = count > 1 ? `GPU ${i}` : "GPU";
+    const gib = (mb) => `${(mb / 1024).toFixed(1)}G`;
+    const memPct = g.memUsedMb != null && g.memTotalMb > 0 ? (g.memUsedMb / g.memTotalMb) * 100 : null;
+    return this.card(t, g.name ? `${title} · ${g.name}` : title,
+      this.line(t, "使用率", `${g.util}%`, c),
+      this.bar(t, g.util, c),
+      ...(memPct === null ? [] : [this.line(t, "顯存", `${gib(g.memUsedMb)} / ${gib(g.memTotalMb)}`, tone(t, memPct, 80, 92))]),
+      ...(g.temp === null ? [] : [this.line(t, "溫度", `${g.temp}°`, tone(t, g.temp, 80, 90))]));
+  }
+
   renderDetail(t) {
     const name = props().machine;
     const d = this.detail;
@@ -202,6 +215,7 @@ export default class MachineMonitor extends View {
         .child(this.tile(t, "Load", s.load[0].toFixed(2), `/ ${s.cores} 核`, s.loadPerCore * 100, tone(t, s.loadPerCore * 100, 70, 100)))
         .child(this.tile(t, "RAM", s.memPct, "%", s.memPct, tone(t, s.memPct, 80, 92)))
         .child(this.tile(t, "SSD", s.diskPct, "%", s.diskPct, diskTone(t, s.diskPct))))
+      .children(s.gpus.map((g, i) => this.gpuCard(t, g, i, s.gpus.length)))
       .child(this.card(t, "運行",
         this.line(t, "已運行", fmtUptime(s.upSec), upWarn(t, s.upSec)),
         this.line(t, "開機時間", since),
@@ -230,7 +244,7 @@ export default class MachineMonitor extends View {
       .child(div().text_color(t.dim).child(label))
       .child(div().text_color(color).child(value));
     return v_flex().id(`mm-${name}`).gap(2).px(12).py(4).cursor_pointer().hover((x) => x.bg(t.hover)).on_click(() => this.openDetail(name))
-      .tooltip(s ? `${name} · ${s.os} · ${s.cores} cores · load ${s.load.join(" / ")} · RAM ${s.memTotalGb.toFixed(0)}G · SSD 剩 ${s.diskFreeGb.toFixed(0)}G` : st?.error ?? "讀取中…")
+      .tooltip(s ? `${name} · ${s.os} · ${s.cores} cores · load ${s.load.join(" / ")} · RAM ${s.memTotalGb.toFixed(0)}G · SSD 剩 ${s.diskFreeGb.toFixed(0)}G${s.gpus.length ? ` · GPU ${s.gpus.map((g) => `${g.util}%`).join(" / ")}` : ""}` : st?.error ?? "讀取中…")
       .child(h_flex().items_center().gap(6)
         .child(div().size(6).rounded(3).flex_none().bg(dot))
         .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().child(name))
@@ -238,6 +252,7 @@ export default class MachineMonitor extends View {
       .child(s
         ? h_flex().gap(10).pl(12).text_size(10.5)
           .child(metric("Load", s.load[0].toFixed(2), tone(t, s.loadPerCore * 100, 70, 100)))
+          .when(s.gpus.length > 0, (el) => { const u = Math.max(...s.gpus.map((g) => g.util)); return el.child(metric("GPU", `${u}%`, tone(t, u, 70, 90))); })
           .child(metric("RAM", `${s.memPct}%`, tone(t, s.memPct, 80, 92)))
           .child(metric("SSD", `${s.diskPct}%`, diskTone(t, s.diskPct)))
         : div().pl(12).text_size(10.5).text_color(st && !st.busy ? t.blocked : t.dim).truncate().child(st && !st.busy ? `無法連線 · ${st.error ?? ""}` : "讀取中…"));

@@ -35,6 +35,32 @@ Darwin)
   ;;
 esac
 df -Pk "$vol" | awk 'NR==2{print "disktotal=" $2 + 0; print "diskavail=" $4 + 0}'
+# GPUs, one "gpu=util|memUsedMiB|memTotalMiB|tempC|name" line each; a field the driver can't give is empty,
+# and a machine with no readable GPU prints none. Linux: nvidia-smi, else AMD's sysfs counters. macOS:
+# the accelerator's utilisation from ioreg (unified memory, so no VRAM figure).
+case "$os" in
+Linux)
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,name --format=csv,noheader,nounits 2>/dev/null |
+      awk -F', *' 'NF >= 5 { print "gpu=" $1 "|" $2 "|" $3 "|" $4 "|" $5 }'
+  else
+    for d in /sys/class/drm/card*/device; do
+      [ -r "$d/gpu_busy_percent" ] || continue
+      used=; total=
+      [ -r "$d/mem_info_vram_used" ] && used=$(( $(cat "$d/mem_info_vram_used") / 1048576 ))
+      [ -r "$d/mem_info_vram_total" ] && total=$(( $(cat "$d/mem_info_vram_total") / 1048576 ))
+      temp=$(cat "$d"/hwmon/hwmon*/temp1_input 2>/dev/null | head -1)
+      [ -n "$temp" ] && temp=$(( temp / 1000 ))
+      echo "gpu=$(cat "$d/gpu_busy_percent")|$used|$total|$temp|AMD GPU"
+    done
+  fi
+  ;;
+Darwin)
+  acc=$(ioreg -r -d 1 -w0 -c IOAccelerator 2>/dev/null)
+  name=$(echo "$acc" | sed -n 's/.*"model" = "\([^"]*\)".*/\1/p' | head -1)
+  echo "$acc" | sed -n 's/.*"Device Utilization %"=\([0-9]*\).*/\1/p' | awk -v n="$name" '{ printf "gpu=%s||||%s\n", $1, n }'
+  ;;
+esac
 `;
 
 // The details popup runs PROBE plus this: hostname, kernel and the five busiest processes by CPU and by
@@ -80,9 +106,17 @@ export function parseProbe(stdout) {
   const load = (kv.load ?? "").split(/\s+/).map(Number);
   if ([up, cores, memTotal, memAvail, diskTotal, diskAvail].includes(null) || cores < 1 || memTotal <= 0 || diskTotal <= 0) return null;
   if (load.length !== 3 || load.some((x) => !Number.isFinite(x))) return null;
+  const gpus = [];
+  for (const line of String(stdout ?? "").split("\n")) {
+    if (!line.startsWith("gpu=")) continue;
+    const [util, used, total, temp, ...name] = line.slice(4).split("|");
+    if (num(util) === null) continue;
+    gpus.push({ util: Math.min(100, Math.max(0, num(util))), memUsedMb: num(used), memTotalMb: num(total), temp: num(temp), name: name.join("|").trim() });
+  }
   const KB_GB = 1024 * 1024;
   return {
     os: kv.os ?? "",
+    gpus,
     upSec: up,
     cores,
     load,
