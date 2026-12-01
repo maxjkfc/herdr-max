@@ -39,6 +39,23 @@ test("the real probe answers on this machine", async () => {
   expect(s.upSec).toBeLessThan(10 * 365 * 86400);
   expect(s.memPct).toBeGreaterThanOrEqual(0);
   expect(s.memPct).toBeLessThanOrEqual(100);
+  // GPU is optional: if this machine reports one, each figure is a real percentage.
+  for (const g of s.gpus) {
+    expect(g.util).toBeGreaterThanOrEqual(0);
+    expect(g.util).toBeLessThanOrEqual(100);
+  }
+});
+
+test("GPU lines parse per card; a missing figure is null and a non-numeric util is dropped", () => {
+  const s = parseProbe(`${linux}gpu=87|20480|24576|64|NVIDIA GeForce RTX 4090
+gpu=12||||Apple M4 Pro
+gpu=[N/A]|1|2|3|junk
+`);
+  expect(s.gpus).toEqual([
+    { util: 87, memUsedMb: 20480, memTotalMb: 24576, temp: 64, name: "NVIDIA GeForce RTX 4090" },
+    { util: 12, memUsedMb: null, memTotalMb: null, temp: null, name: "Apple M4 Pro" },
+  ]);
+  expect(parseProbe(linux).gpus).toEqual([]);
 });
 
 test("uptime shows the two biggest units", () => {
