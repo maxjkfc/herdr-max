@@ -4,6 +4,7 @@ import { run, notify, openOverlay, closeOverlay, knownAgents, spaces, panes, exe
 import { glyph, under } from "./ui.js";
 import { startAgent } from "./startagent.js";
 import { linkProjectSkills } from "./skilllink.js";
+import { slug as wtSlug } from "./slug.js";
 
 export function copied(cx, text, title, body) {
   cx.write_to_clipboard(text);
@@ -17,8 +18,6 @@ export function issueBranchName(num, title = "") {
   const words = (lower.match(/[a-z0-9]+/g) ?? []).filter((w) => !STOP.has(w)).slice(0, 5);
   return words.length ? `${prefix}/issue-${num}-${words.join("-")}` : `${prefix}/issue-${num}`;
 }
-
-const wtSlug = (branch) => branch.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
 
 function resolveRepoFolder(folder, spaceId) {
   if (folder) return folder;
