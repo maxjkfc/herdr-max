@@ -343,6 +343,8 @@ def fetch_gemini_accounts(now_ms, omp_rows, live=None):
     }
 
     live_email = live[0] if live else None
+    # An omp-only account with no usable row (every window reset since its last
+    # snapshot) has nothing to show, so it is left out until omp records it again.
     for email, rows in agy_entries:
         if email == live_email:
             continue
@@ -381,18 +383,6 @@ def fetch_gemini_accounts(now_ms, omp_rows, live=None):
                     "account": email,
                     "icon": "icons/antigravity.svg",
                     "items": items,
-                }
-            )
-        else:
-            days = max(1, int((now_ms - max(r["recorded_at"] for r in rows)) / 86400000))
-            accounts.append(
-                {
-                    "id": f"agy-{short_acct}",
-                    "name": f"Gemini ({short_acct})",
-                    "account": email,
-                    "icon": "icons/antigravity.svg",
-                    "error": f"無最新紀錄（{days} 天前）",
-                    "items": [],
                 }
             )
     if live:
