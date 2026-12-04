@@ -66,13 +66,28 @@ test("one bad line is skipped on its own; the others still show", () => {
     rec("Gemini Models", "Five Hour", "20%", iso(NOW + HOUR)),
     rec("Gemini Models", "Weekly", "N/A%", iso(NOW + HOUR)), // not a number
     "Gemini Models\tBroken", // too few columns
-    rec("Claude and GPT models", "Weekly", "Disabled", iso(NOW + HOUR)), // no percentage
+    rec("Claude and GPT models", "Weekly", "soon", iso(NOW + HOUR)), // neither a percentage nor Disabled
     rec("Claude and GPT models", "Five Hour", "90%", iso(NOW + HOUR)),
   ]);
   expect(items.map((i) => [i.label, i.remaining])).toEqual([
     ["5h", 20],
     ["C/G 5h", 90],
   ]);
+});
+
+test("a Disabled bucket is kept as a greyed item with no percentage, not dropped", () => {
+  const items = parse([
+    rec("Gemini Models", "Five Hour", "20%", iso(NOW + HOUR)),
+    rec("Claude and GPT models", "Weekly", "Disabled", "1970-01-01T00:00:00Z"),
+    rec("Claude and GPT models", "Five Hour", "disabled", iso(NOW + HOUR)),
+  ]);
+  expect(items.map((i) => [i.label, i.remaining, i.disabled ?? false, i.resetText])).toEqual([
+    ["5h", 20, false, expect.any(String)],
+    ["C/G 5h", null, true, "停用"],
+    ["C/G 7d", null, true, "停用"],
+  ]);
+  expect(items[1].used).toBeNull();
+  expect(items[1].resetsAt).toBe(NOW + HOUR);
 });
 
 test("an unreadable reset time keeps the percentage and shows a dash", () => {

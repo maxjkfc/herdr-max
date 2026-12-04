@@ -16,6 +16,7 @@ import {
   window,
 } from "herdr";
 import { alertMessage, fmtDuration, itemKey, step } from "./alerts.js";
+import { pctText, remainText, sidebarItems, worstRemaining } from "./items.js";
 
 const STATE_KEY = "status-quota.alert-state";
 
@@ -61,16 +62,6 @@ function dotColor(t, rem) {
   if (rem <= 10) return t.blocked ?? t.ansi1 ?? t.accent;
   if (rem <= 30) return t.warning ?? t.ansi3 ?? t.accent;
   return t.ansi2 ?? t.accent;
-}
-
-function sidebarItems(provider) {
-  const items = provider.items ?? [];
-  if (!provider.id?.startsWith("agy")) return items;
-  // For Gemini in sidebar: show 5h, 7d, Argon (skip C/G if 100% to keep sidebar clean, or show if <100%)
-  const out = items.filter((x) => x.label === "5h" || x.label === "7d" || x.label === "Argon");
-  const cg = items.filter((x) => x.label.startsWith("C/G") && x.remaining < 100);
-  if (cg.length) out.push(cg[0]);
-  return out;
 }
 
 function parseProviderHeader(p) {
@@ -273,7 +264,7 @@ export default class StatusQuota extends View {
                       .gap(5)
                       .children(
                         (p.items ?? []).map((it) => {
-                          const barW = Math.max(2, Math.round(1.3 * it.remaining));
+                          const barW = typeof it.remaining === "number" ? Math.max(2, Math.round(1.3 * it.remaining)) : 0;
                           const color = pctColor(t, it.remaining);
                           return h_flex()
                             .items_center()
@@ -301,7 +292,7 @@ export default class StatusQuota extends View {
                                 .text_size(11)
                                 .text_color(color)
                                 .font_semibold()
-                                .child(`剩 ${it.remaining}%`)
+                                .child(remainText(it))
                             )
                             .child(
                               div()
@@ -325,7 +316,7 @@ export default class StatusQuota extends View {
     const { title, badge } = parseProviderHeader(p);
     const tip =
       (p.items ?? [])
-        .map((it) => `${it.fullLabel || it.label}: 剩 ${it.remaining}% (${it.resetText || ""})${etaText(p, it) ? ` · ${etaText(p, it)}` : ""}`)
+        .map((it) => `${it.fullLabel || it.label}: ${remainText(it)}${it.resetText && !it.disabled ? ` (${it.resetText})` : ""}${etaText(p, it) ? ` · ${etaText(p, it)}` : ""}`)
         .join("  |  ") ||
       p.error ||
       p.name;
@@ -381,9 +372,9 @@ export default class StatusQuota extends View {
                       .text_size(12)
                       .font_semibold()
                       .text_color(pctColor(t, it.remaining))
-                      .child(`${it.remaining}%`)
+                      .child(pctText(it))
                   )
-                  .when(Boolean(eta) && eta !== "已重置", (el) =>
+                  .when(Boolean(eta) && eta !== "已重置" && !it.disabled, (el) =>
                     el.child(div().truncate().text_size(9.5).text_color(t.dim).child(eta))
                   );
               })
@@ -406,9 +397,7 @@ export default class StatusQuota extends View {
     const providers = data?.providers ?? [];
 
     if (collapsed) {
-      const worst = providers
-        .flatMap((p) => p.items ?? [])
-        .reduce((min, it) => (it.remaining < min ? it.remaining : min), 100);
+      const worst = worstRemaining(providers);
       return v_flex()
         .size_full()
         .items_center()

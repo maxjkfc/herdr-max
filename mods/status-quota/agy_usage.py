@@ -23,12 +23,18 @@ def parse_usage(response, now_ms):
     windows = list(AGY_WINDOWS)
     for line in (response or "").splitlines():
         parts = [p.strip() for p in line.split("\t")]
-        if len(parts) < 4 or not parts[2].endswith("%"):
+        if len(parts) < 4:
             continue
         group, what, pct, reset = parts[:4]
-        try:
-            rem = max(0, min(100, round(float(pct[:-1]))))
-        except ValueError:
+        if pct.lower() == "disabled":
+            # A bucket the account has switched off: no percentage, shown greyed.
+            rem = None
+        elif pct.endswith("%"):
+            try:
+                rem = max(0, min(100, round(float(pct[:-1]))))
+            except ValueError:
+                continue
+        else:
             continue
         win = re.sub(r"\s*Limit Remaining\s*$", "", what).strip()
         resets_ms = iso_to_ms(reset)
@@ -45,9 +51,10 @@ def parse_usage(response, now_ms):
                 "label": f"{AGY_GROUPS.get(group, group)} {AGY_WINDOWS.get(win, win)}".strip(),
                 "fullLabel": f"{group} {win}",
                 "remaining": rem,
-                "used": 100 - rem,
+                "used": None if rem is None else 100 - rem,
                 "resetsAt": resets_ms,
-                "resetText": reset_text,
+                "resetText": "停用" if rem is None else reset_text,
+                **({"disabled": True} if rem is None else {}),
             },
         )
     return [item for _, item in sorted(by_key.values(), key=lambda x: x[0])]
