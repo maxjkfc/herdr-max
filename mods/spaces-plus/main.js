@@ -5,9 +5,10 @@
 // - Automatically cleans up closed clean worktrees in the background and prompts only when dirty/unpushed
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { base, parseBranch, repoInfo } from "./repo.js";
 import { nest, pinFirst, pinKey } from "./nest.js";
+import { plainName, spaceAvatar } from "./avatar.js";
 import {
   spaces,
   machines,
@@ -84,7 +85,9 @@ export default class SpacesPlus extends View {
     this.busy = {};
     this.ready = {};
     this.at = {};
-    this.watching = new Set();
+    this.watching = new Map(); // local repos' pending folder watches
+    this.scroll = ScrollHandle.new(); // the list's position: the active space is brought into view through it
+    this.activeAt = -1; // the active space's place among the list's children, -1 when not drawn
     this.shown = new Set(spaces().map((s) => s.id));
     this.born = {};
     this.pressed = null;
@@ -92,11 +95,20 @@ export default class SpacesPlus extends View {
     this.machines = [];
     this.scanningWt = false;
     this.lastWtSig = "";
-    this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
-    for (const state of Object.values(this.reconnecting)) state.busy = false;
-    this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
-    this.agentsFolded = new Set(JSON.parse(localStorage.getItem("spaces.agents.folded") ?? "[]"));
-    this.pinned = new Set(JSON.parse(localStorage.getItem("spaces.pinned") ?? "[]"));
+    // A damaged saved value must not stop the mod from starting.
+    const saved = (key, ok, fallback) => {
+      try {
+        const v = JSON.parse(localStorage.getItem(key) ?? "null");
+        return ok(v) ? v : fallback;
+      } catch {
+        return fallback;
+      }
+    };
+    this.reconnecting = saved("machines.reconnecting", (v) => v && typeof v === "object" && !Array.isArray(v), {});
+    for (const state of Object.values(this.reconnecting)) if (state && typeof state === "object") state.busy = false;
+    this.folded = new Set(saved("machines.folded", Array.isArray, []));
+    this.agentsFolded = new Set(saved("spaces.agents.folded", Array.isArray, []));
+    this.pinned = new Set(saved("spaces.pinned", Array.isArray, []));
     this.hovered = null;
     this.refreshMachines(cx);
     cx.timer.every(15000, (cx) => this.refreshMachines(cx));
@@ -160,6 +172,19 @@ export default class SpacesPlus extends View {
     for (const s of sp) at[s.id] = where(s, ps);
     const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
     for (const k of this.agentKeys(sp, ps)) keys.add(k);
+    // Forget places that are gone, and stop watching repos nothing shown belongs to.
+    for (const k of Object.keys(this.git))
+      if (!keys.has(k)) {
+        delete this.git[k];
+        delete this.checked[k];
+        this.unsure.delete(k);
+      }
+    const repos = new Set(Object.values(this.git).filter(Boolean).map((g) => g.repo));
+    for (const [repo, pending] of this.watching)
+      if (!repos.has(JSON.stringify([null, repo]))) {
+        this.watching.delete(repo);
+        pending.cancel();
+      }
     const due = new Set([...keys].filter((k) => !(k in this.git)));
     for (const [id, k] of Object.entries(at))
       if (this.at[id] && this.at[id] !== k && keys.has(k)) due.add(k);
@@ -268,14 +293,7 @@ export default class SpacesPlus extends View {
         this.pending.clear();
         for (const key of keys) await this.check(key, cx);
       }
-      const used = new Set(
-        Object.values(this.git)
-          .filter(Boolean)
-          .map((g) => JSON.parse(g.repo))
-          .filter(([on]) => !on)
-          .map(([, repo]) => repo)
-      );
-      for (const repo of this.watching) if (!used.has(repo)) this.watching.delete(repo);
+      // (Watches of repos no longer shown are cancelled in due().)
       this.refreshing = false;
       cx.notify();
     });
@@ -314,21 +332,24 @@ export default class SpacesPlus extends View {
 
   watch(repo, cx) {
     if (this.watching.has(repo)) return;
-    this.watching.add(repo);
+    const pending = watchFolder(repo);
+    this.watching.set(repo, pending);
     cx.spawn(async (cx) => {
+      let current = pending;
       try {
-        while (this.watching.has(repo)) {
-          await watchFolder(repo);
+        for (;;) {
+          await current;
+          // Pruned (the repo is no longer shown) or replaced: stop.
+          if (this.watching.get(repo) !== current) return;
           const mine = JSON.stringify([null, repo]);
-          if (this.watching.has(repo))
-            this.refreshGit(
-              Object.keys(this.git).filter((k) => this.git[k]?.repo === mine),
-              cx
-            );
+          const keys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
+          if (!keys.length) break;
+          this.refreshGit(keys, cx);
+          current = watchFolder(repo);
+          this.watching.set(repo, current);
         }
-      } catch {
-        this.watching.delete(repo);
-      }
+      } catch {}
+      if (this.watching.get(repo) === current) this.watching.delete(repo);
     });
   }
 
@@ -510,12 +531,20 @@ export default class SpacesPlus extends View {
     const rows = this.ordered();
     const allAgents = agents();
     const ps = panes();
-    const draw = (r) =>
-      r.ghost
+    // Where the active space's row lands among the children this returns: the list scrolls by its direct
+    // children, so machine headers, agent rows and loading rows count too.
+    let count = 0;
+    this.activeAt = -1;
+    const draw = (r) => {
+      const out = r.ghost
         ? collapsed ? [] : [this.ghostRow(r, t)]
         : collapsed
           ? [this.compact(r, t)]
           : [this.row(r, t, allAgents), ...this.agentRows(r, allAgents, ps, t)];
+      if (r.w?.active && !r.ghost && this.activeAt < 0) this.activeAt = count;
+      count += out.length;
+      return out;
+    };
     const remote = [
       ...new Set([
         ...rows.map((r) => r.w.machine).filter(Boolean),
@@ -569,6 +598,20 @@ export default class SpacesPlus extends View {
         .when(!collapsed, (el) =>
           el
             .child(div().flex_1().truncate().child(m ?? "This computer"))
+            .when(machine?.keeps_running_after_logout === false, (el) =>
+              el.child(
+                div()
+                  .id(`machine-logout-${m}`)
+                  .flex_none()
+                  .text_color(t.blocked)
+                  .tooltip("Agents stop when you disconnect. Click for the fix.")
+                  .on_click((_e, cx) => {
+                    cx.stop_propagation();
+                    openOverlay({ mod: "machine-add", kind: "dialog", width: 560 });
+                  })
+                  .child("⚠")
+              )
+            )
             .when(!connected && !rebuilt, (el) =>
               el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " ")))
             )
@@ -647,17 +690,18 @@ export default class SpacesPlus extends View {
         .on_click(() => run("space.new", { machine: m ?? "" }))
         .child(svg("mods/workspace-chrome/plus.svg").size(12))
         .when(!collapsed, (el) => el.child("New space there"));
+      count += 1; // the machine's header
       if (!collapsed && rebuilt) return [head];
-      return [
-        head,
-        ...(folded ? [] : mine.length ? mine.flatMap(draw) : [loading(m) ? loadingRow(m) : empty]),
-      ];
+      const body = folded ? [] : mine.length ? mine.flatMap(draw) : [loading(m) ? loadingRow(m) : empty];
+      if (!folded && !mine.length) count += 1; // its loading or "New space there" row
+      return [head, ...body];
     });
   }
 
   gitTail(g, tree, name, ag, t) {
     const raw = g?.branch ?? "";
-    const same = (a) => a && a.toLowerCase() === name.toLowerCase();
+    const label = plainName(name);
+    const same = (a) => a && (a.toLowerCase() === name.toLowerCase() || a.toLowerCase() === label);
     const branch = !raw || same(raw) || raw === "master" || raw === "main" ? "" : raw;
     const repo = !g?.name || same(g.name) ? "" : g.name;
     const where = tree ? (repo || branch) : [repo, branch].filter(Boolean).join(" · ");
@@ -808,7 +852,7 @@ export default class SpacesPlus extends View {
                 .text_size(10.5)
                 .font_bold()
                 .text_color("#ffffff")
-                .child([...w.name][0]?.toUpperCase() ?? "?")
+                .child(spaceAvatar(w.name))
             )
           )
           .child(div().flex_shrink(0).max_w(125).truncate().text_color(t.foreground).child(w.name))
@@ -911,6 +955,14 @@ export default class SpacesPlus extends View {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
+    const list = this.grouped(t, collapsed);
+    // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
+    const active = sp.find((p) => p.active)?.id;
+    if (active !== this.revealed || this.activeAt !== this.revealedAt) {
+      this.revealed = active;
+      this.revealedAt = this.activeAt;
+      if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
+    }
     return v_flex()
       .size_full()
       .min_h(0)
@@ -975,11 +1027,19 @@ export default class SpacesPlus extends View {
           .pb(collapsed ? 14 : 8)
           .overflow_y_scrollbar()
           .mode("always")
+          .track_scroll(this.scroll)
+          // A block above growing, or the window resizing, shrinks this list and can push the active space out.
+          .on_size_change((_size, cx) => {
+            if (this.activeAt >= 0) {
+              this.scroll.scroll_to_item(this.activeAt);
+              cx.notify();
+            }
+          })
           .on_mouse_up("left", (_e, cx) => {
             this.pressed = null;
             cx.notify();
           })
-          .children(this.grouped(t, collapsed))
+          .children(list)
       )
       );
   }
