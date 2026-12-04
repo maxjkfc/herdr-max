@@ -1,6 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, agents, theme, run, window, keys, exec, shared, setShared, openOverlay } from "herdr";
+import { formatShortcut } from "./shortcut.js";
 
 // A GUI-launched app may not have Homebrew on PATH: add both Homebrew prefixes
 // (Apple Silicon and Intel) after the inherited PATH instead of naming one install path.
@@ -82,20 +83,8 @@ export default class WorkspaceStatusPlus extends View {
   }
 
   hint() {
-    const mac = window()?.platform === "macos";
-    const mod = {
-      cmd: mac ? "⌘" : "Ctrl+",
-      ctrl: mac ? "⌃" : "Ctrl+",
-      shift: mac ? "⇧" : "Shift+",
-      alt: mac ? "⌥" : "Alt+",
-      option: mac ? "⌥" : "Alt+",
-    };
     const b = keys().find((k) => k.section === "global" && k.action === "app.palette");
-    const parts =
-      b && b.keys.endsWith("--")
-        ? [...b.keys.slice(0, -2).split("-"), "-"]
-        : b?.keys.split("-");
-    const key = parts && parts.map((p) => mod[p.toLowerCase()] ?? p.toUpperCase()).join("");
+    const key = formatShortcut(b?.keys, window()?.platform === "macos");
     return key ? `${key}  commands` : "commands";
   }
 
@@ -133,9 +122,9 @@ export default class WorkspaceStatusPlus extends View {
           .gap(6)
           .items_center()
           .child(div().size(6).rounded(3).bg(t.dim))
-          .child(`${list.length} agents`)
+          .child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
           .when(needs > 0, (el) =>
-            el.child(div().text_color(t.blocked).child(`· ${needs} needs you`))
+            el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))
           )
           .when(finished > 0, (el) =>
             el.child(div().text_color(t.done).child(`· ${finished} done`))
