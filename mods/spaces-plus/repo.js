@@ -2,9 +2,14 @@
 
 export const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 
-/** The repo's name from its git-common-dir: `/code/r/.git` -> `r`, `/store/r.git` -> `r`. */
+/**
+ * The repo's name from its git-common-dir: `/code/r/.git` -> `r`, `/store/r.git` -> `r`, and a bare repo
+ * hidden beside its worktrees (`/code/proj/.bare`) is named after its project, `proj`.
+ */
 export function repoName(common) {
-  return common.endsWith("/.git") ? base(common.slice(0, -5)) : base(common).replace(/\.git$/, "");
+  if (common.endsWith("/.git")) return base(common.slice(0, -5));
+  const own = base(common);
+  return own === ".bare" ? base(common.slice(0, -own.length - 1)) : own.replace(/\.git$/, "");
 }
 
 /**
