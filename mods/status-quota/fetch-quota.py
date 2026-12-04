@@ -4,9 +4,11 @@ import datetime
 import glob
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -256,7 +258,76 @@ def fetch_codex(now_ms, omp_rows):
     return {"id": "codex", "name": title, "icon": "icons/codex.svg", "error": "無紀錄", "items": []}
 
 
-def fetch_gemini_accounts(now_ms, omp_rows):
+AGY_GROUPS = {
+    ("Gemini Models", "Five Hour"): (1, "5h", "Gemini 5h"),
+    ("Gemini Models", "Weekly"): (2, "7d", "Gemini 7d"),
+    ("Claude and GPT models", "Five Hour"): (4, "C/G 5h", "Claude/GPT 5h"),
+    ("Claude and GPT models", "Weekly"): (5, "C/G 7d", "Claude/GPT 7d"),
+}
+
+
+def agy_binary():
+    for path in (os.path.join(HOME, ".local", "bin", "agy"), "/opt/homebrew/bin/agy", "/usr/local/bin/agy"):
+        if os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def fetch_agy_usage(now_ms):
+    """Live Antigravity quota of the account the `agy` CLI is signed in to.
+
+    `agy -p "/usage"` is the CLI's own read-only answer (no model turn); omp's
+    google-antigravity rows go stale unless omp itself uses that provider.
+    Returns (email, items) or None. Only the signed-in account is visible, so any
+    other account keeps coming from omp's rows.
+    """
+    exe = agy_binary()
+    if not exe:
+        return None
+    try:
+        raw = subprocess.check_output(
+            [exe, "-p", "/usage", "--output-format", "json"],
+            stderr=subprocess.DEVNULL,
+            timeout=25,
+            cwd=tempfile.gettempdir(),
+        )
+        data = json.loads(raw)
+        # Anything else means "/usage" was not run as a command, i.e. it went to the
+        # model as a prompt: do not parse that.
+        if data.get("status") != "SUCCESS" or (data.get("command") or {}).get("name") != "usage":
+            return None
+        with open(os.path.join(HOME, ".gemini", "antigravity-cli", "cli.log"), "r", encoding="utf-8", errors="ignore") as f:
+            who = re.findall(r"authenticated successfully as (\S+@\S+)", f.read())
+        if not who:
+            return None
+        by_key = {}
+        for line in (data.get("response") or "").splitlines():
+            parts = line.split("\t")
+            if len(parts) < 4:
+                continue
+            group, what, pct, reset = parts[:4]
+            window = "Weekly" if what.startswith("Weekly") else "Five Hour" if what.startswith("Five Hour") else None
+            if (group, window) not in AGY_GROUPS or not pct.endswith("%"):
+                continue
+            rank, short_lbl, full_lbl = AGY_GROUPS[(group, window)]
+            rem = max(0, min(100, int(pct[:-1])))
+            resets_ms = iso_to_ms(reset) or None  # 1970-01-01 = window not started
+            by_key[short_lbl] = {
+                "_rank": rank,
+                "label": short_lbl,
+                "fullLabel": full_lbl,
+                "remaining": rem,
+                "used": 100 - rem,
+                "resetsAt": resets_ms,
+                "resetText": fmt_countdown(resets_ms, now_ms) if resets_ms else "未使用",
+            }
+        items = [{k: v for k, v in it.items() if k != "_rank"} for it in sorted(by_key.values(), key=lambda x: x["_rank"])]
+        return (who[-1], items) if items else None
+    except Exception:
+        return None
+
+
+def fetch_gemini_accounts(now_ms, omp_rows, live=None):
     accounts = []
     # Collect all google-antigravity accounts from omp agent.db
     agy_entries = [(email, rows) for (prov, email), rows in omp_rows.items() if prov == "google-antigravity"]
@@ -271,7 +342,10 @@ def fetch_gemini_accounts(now_ms, omp_rows):
         ("Claude & GPT (shared)", "Weekly"): (5, "C/G 7d", "Claude/GPT 7d"),
     }
 
+    live_email = live[0] if live else None
     for email, rows in agy_entries:
+        if email == live_email:
+            continue
         short_acct = email.split("@")[0] if email else "default"
         by_key = {}
         for r in rows:
@@ -321,6 +395,19 @@ def fetch_gemini_accounts(now_ms, omp_rows):
                     "items": [],
                 }
             )
+    if live:
+        email, items = live
+        short_acct = email.split("@")[0]
+        accounts.append(
+            {
+                "id": f"agy-{short_acct}",
+                "name": f"Gemini ({short_acct})",
+                "account": email,
+                "icon": "icons/antigravity.svg",
+                "items": items,
+            }
+        )
+        accounts.sort(key=lambda a: a["account"])
     return accounts
 
 
@@ -339,13 +426,15 @@ def main():
             pass
 
     omp_rows = query_omp_db()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
         f_claude = ex.submit(fetch_claude, now_ms, omp_rows)
         f_codex = ex.submit(fetch_codex, now_ms, omp_rows)
+        f_agy = ex.submit(fetch_agy_usage, now_ms)
         claude_res = f_claude.result()
         codex_res = f_codex.result()
+        agy_live = f_agy.result()
 
-    gemini_list = fetch_gemini_accounts(now_ms, omp_rows)
+    gemini_list = fetch_gemini_accounts(now_ms, omp_rows, agy_live)
     providers = [claude_res, codex_res, *gemini_list]
 
     out = {
