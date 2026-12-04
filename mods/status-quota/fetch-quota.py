@@ -13,40 +13,14 @@ import tempfile
 import time
 import urllib.request
 
+from agy_usage import parse_usage
+from quota_util import fmt_countdown, iso_to_ms
+
 HOME = os.path.expanduser("~")
 CACHE_PATH = os.path.join(HOME, ".cache", "herdr-quota", "status-quota.json")
 OMP_DB = os.path.join(HOME, ".omp", "agent", "agent.db")
 TTL_SEC = 120
 
-
-def iso_to_ms(val):
-    if not val:
-        return None
-    if isinstance(val, (int, float)):
-        return int(val * 1000) if val < 1e12 else int(val)
-    try:
-        s = str(val).strip()
-        if s.endswith("Z"):
-            s = s[:-1] + "+00:00"
-        return int(datetime.datetime.fromisoformat(s).timestamp() * 1000)
-    except Exception:
-        return None
-
-
-def fmt_countdown(resets_ms, now_ms):
-    if not resets_ms or resets_ms <= now_ms:
-        return "已重置"
-    sec = int((resets_ms - now_ms) / 1000)
-    d, rem = divmod(sec, 86400)
-    h, rem = divmod(rem, 3600)
-    m = rem // 60
-    dt = datetime.datetime.fromtimestamp(resets_ms / 1000)
-    clock = dt.strftime("%m/%d %H:%M") if d > 0 else dt.strftime("%H:%M")
-    if d > 0:
-        return f"{d}d {h}h ({clock})"
-    if h > 0:
-        return f"{h}h {m}m ({clock})"
-    return f"{max(1, m)}m ({clock})"
 
 
 def query_omp_db():
@@ -259,10 +233,12 @@ def fetch_codex(now_ms, omp_rows):
     return {"id": "codex", "name": title, "icon": "icons/codex.svg", "error": "無紀錄", "items": []}
 
 
-# Compact sidebar labels for the groups and windows agy `/usage` reports. Anything
-# not listed here is still shown, under the name agy gave it.
-AGY_GROUPS = {"Gemini Models": "", "Claude and GPT models": "C/G"}
-AGY_WINDOWS = {"Five Hour": "5h", "Weekly": "7d"}
+AGY_CACHE_PATH = os.path.join(HOME, ".cache", "herdr-quota", "agy-usage.json")
+# Gemini quota moves slowly and a run costs 2-5s, so agy is asked less often than the
+# rest. A failed run is remembered longer, so a broken agy is not retried (25s timeout)
+# on every refresh. A manual refresh (--force) always asks agy.
+AGY_TTL_SEC = 300
+AGY_FAIL_TTL_SEC = 600
 
 
 def agy_binary():
@@ -275,13 +251,11 @@ def agy_binary():
     return None
 
 
-def fetch_agy_usage(now_ms):
-    """Live Antigravity quota of the account the `agy` CLI is signed in to.
+def run_agy_usage():
+    """Ask agy; returns {"email", "response"} or None.
 
-    `agy -p "/usage"` is the CLI's own read-only answer (no model turn); omp's
-    google-antigravity rows go stale unless omp itself uses that provider.
-    Returns (email, items) or None. Only the signed-in account is visible, so any
-    other account keeps coming from omp's rows.
+    `agy -p "/usage"` is the CLI's own read-only answer (no model turn). The account
+    is read from agy's log, since `/usage` does not name it.
     """
     exe = agy_binary()
     if not exe:
@@ -302,37 +276,42 @@ def fetch_agy_usage(now_ms):
             who = re.findall(r"authenticated successfully as (\S+@\S+)", f.read())
         if not who:
             return None
-        by_key = {}
-        order = {}  # group -> first appearance, so the CLI's own order is kept
-        for line in (data.get("response") or "").splitlines():
-            parts = line.split("\t")
-            if len(parts) < 4:
-                continue
-            group, what, pct, reset = parts[:4]
-            if not pct.endswith("%"):
-                continue
-            win = re.sub(r"\s*Limit Remaining\s*$", "", what).strip()
-            # Known names get the compact sidebar labels; an unknown group or window
-            # (Google adds or renames them) is shown under its own name, not dropped.
-            win_lbl = AGY_WINDOWS.get(win, win)
-            grp_lbl = AGY_GROUPS.get(group, group)
-            short_lbl = f"{grp_lbl} {win_lbl}".strip()
-            order.setdefault(group, len(order))
-            rem = max(0, min(100, int(pct[:-1])))
-            resets_ms = iso_to_ms(reset) or None  # 1970-01-01 = window not started
-            by_key[(group, win)] = {
-                "_rank": (order[group], list(AGY_WINDOWS).index(win) if win in AGY_WINDOWS else len(AGY_WINDOWS)),
-                "label": short_lbl,
-                "fullLabel": f"{group} {win}",
-                "remaining": rem,
-                "used": 100 - rem,
-                "resetsAt": resets_ms,
-                "resetText": fmt_countdown(resets_ms, now_ms) if resets_ms else "未使用",
-            }
-        items = [{k: v for k, v in it.items() if k != "_rank"} for it in sorted(by_key.values(), key=lambda x: x["_rank"])]
-        return (who[-1], items) if items else None
+        return {"email": who[-1], "response": data.get("response") or ""}
     except Exception:
         return None
+
+
+def fetch_agy_usage(now_ms, force=False):
+    """Live Antigravity quota of the account the `agy` CLI is signed in to.
+
+    omp's google-antigravity rows go stale unless omp itself uses that provider.
+    Returns (email, items) or None. Only the signed-in account is visible, so any
+    other account keeps coming from omp's rows.
+    """
+    cached = None
+    if not force:
+        try:
+            with open(AGY_CACHE_PATH, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            ttl = AGY_TTL_SEC if cached.get("ok") else AGY_FAIL_TTL_SEC
+            if now_ms - cached.get("at", 0) >= ttl * 1000:
+                cached = None
+        except Exception:
+            cached = None
+    if cached is None:
+        got = run_agy_usage()
+        cached = {"at": now_ms, "ok": got is not None, **(got or {})}
+        try:
+            os.makedirs(os.path.dirname(AGY_CACHE_PATH), exist_ok=True)
+            with open(AGY_CACHE_PATH, "w", encoding="utf-8") as f:
+                json.dump(cached, f, ensure_ascii=False)
+        except Exception:
+            pass
+    if not cached.get("ok"):
+        return None
+    # The reply is cached, not the items: countdowns are worked out against now.
+    items = parse_usage(cached.get("response"), now_ms)
+    return (cached["email"], items) if items else None
 
 
 def fetch_gemini_accounts(now_ms, omp_rows, live=None):
@@ -427,7 +406,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
         f_claude = ex.submit(fetch_claude, now_ms, omp_rows)
         f_codex = ex.submit(fetch_codex, now_ms, omp_rows)
-        f_agy = ex.submit(fetch_agy_usage, now_ms)
+        f_agy = ex.submit(fetch_agy_usage, now_ms, force)
         claude_res = f_claude.result()
         codex_res = f_codex.result()
         agy_live = f_agy.result()
