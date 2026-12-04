@@ -2,6 +2,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import {
   closeOverlay,
+  checking,
   exec,
   home,
   layout,
@@ -12,6 +13,7 @@ import {
   setShared,
   shared,
   theme,
+  window,
 } from "herdr";
 import { alertMessage, fmtDuration, itemKey, step } from "./alerts.js";
 
@@ -119,6 +121,9 @@ export default class StatusQuota extends View {
 
   async refresh(force, cx) {
     if (this.loading) return;
+    // herdr-app check has no window, and a minimized or covered one shows no one:
+    // don't hit the quota APIs for either.
+    if (checking() || !window()?.visible) return;
     this.loading = true;
     setShared("status-quota.loading", true);
     cx.notify();
@@ -387,9 +392,13 @@ export default class StatusQuota extends View {
       );
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     if (props()?.overlay) return this.renderPopup(t);
+    // The timer stays quiet while the window is not shown; resume on the first visible render.
+    const visible = window()?.visible === true;
+    if (visible && this.wasVisible === false) this.refresh(false, cx);
+    this.wasVisible = visible;
 
     const collapsed = narrow();
     const data = shared("status-quota.data");

@@ -1,6 +1,6 @@
 # herdr-max
 
-A developer-focused Herdr desktop layout (`layouts/main-custom.json`) and modular extensions (`spaces-plus`, `worktree-plus`, `status-quota`, `workspace-status-plus`, `tmux-prefix`, `picker-copy`, `tabs-plus`, `git-hub`, `git-graph`, `git-remote`) that combine Spaces and Git Worktrees into a single tree with live agent & GitHub Issue badges, bring Herdr TUI's `Ctrl+A` prefix workflow to the desktop app, track multi-account Claude/Codex/Gemini quotas in the bottom-left sidebar, unify `Changes | Graph | PRs | Issues | CI` into a single right-hand **Git** panel (with PR diff/merge and 1-click Issue-to-Worktree), and display lightweight macOS CPU/RAM/SSD stats in the bottom bar.
+A developer-focused Herdr desktop layout (`layouts/main-custom.json`) and modular extensions (`spaces-plus`, `worktree-plus`, `status-quota`, `workspace-status-plus`, `tmux-prefix`, `picker-copy`, `tabs-plus`, `git-hub`, `git-graph`, `git-remote`, `link-nvim`) that combine Spaces and Git Worktrees into a single tree with live agent & GitHub Issue badges, bring Herdr TUI's `Ctrl+A` prefix workflow to the desktop app, track multi-account Claude/Codex/Gemini quotas in the bottom-left sidebar, unify `Changes | Graph | PRs | Issues | CI` into a single right-hand **Git** panel (with PR diff/merge and 1-click Issue-to-Worktree), and display lightweight macOS CPU/RAM/SSD stats in the bottom bar.
 
 ![herdr-max](preview.png)
 
@@ -28,6 +28,7 @@ A developer-focused Herdr desktop layout (`layouts/main-custom.json`) and modula
 - **Quota Monitoring & Drawer (`Ctrl+A` → `u`)**:
   - `status-quota` runs `fetch-quota.py` every 120s, reading Claude OAuth usage, Codex rate limits + credit balance, and all Google Antigravity/Gemini accounts recorded in `~/.omp/agent/agent.db`.
   - Clicking any quota card or pressing `Ctrl+A` → `u` opens a `480×540` popup showing full reset countdowns (`1h 50m (16:29)`).
+- **File links (`link-nvim`)**: Ctrl/Cmd-click a file path in any terminal to open it in Neovim in a new split to the right, at its line/column when the path carries them. The app resolves `~` and relative paths and only offers existing files; URLs and remote-machine links pass to the default handler (the browser).
 
 ## Built from
 
@@ -44,6 +45,7 @@ A developer-focused Herdr desktop layout (`layouts/main-custom.json`) and modula
   - `mods/tabs-plus/main.js` + `graph.svg` (`mod.json`)
   - `mods/git-hub/main.js` (`mod.json`)
   - `mods/git-remote/` (`main.js`, `viewer.js`, `actions.js`, `startagent.js`, `gh.js`, `platform.js`, `ui.js`, `brief.js`, `run.js`, `timeline.js`, `media.js`, `log.js`, `mod.json`)
+  - `mods/link-nvim/link.js` (`mod.json`; a view-less Ctrl/Cmd-click file-link handler, opened in Neovim in a new right split)
   - `mods/review/` (`main.js`, `send.js`, `drafts.js`, `worktrees.js`, `diff.js`, `diffview.js`, `filetree.js`, `highlight.js`, `startagent.js`, `mod.json`; `diff`/`diffview`/`filetree`/`highlight`/`startagent` are mirrors of the `git-remote` ones, see `scripts/check-mirrors.sh`; `drafts.js` and `worktrees.js` are pure and tested)
   - `mods/scrollback/main.js` (`mod.json`)
 - **Keys**: `keys.json` (`global`, `terminal`, `mod:tmux-prefix`, `mod:picker-copy`, `mod:worktree-plus`, `mod:git-remote`, `mod:git-graph`, `mod:scrollback`)
@@ -56,5 +58,5 @@ A developer-focused Herdr desktop layout (`layouts/main-custom.json`) and modula
 
 ## Done when
 
-- `herdr-app check` passes on `mods/spaces-plus`, `mods/worktree-plus`, `mods/status-quota`, `mods/workspace-status-plus`, `mods/tmux-prefix`, `mods/picker-copy`, `mods/git-graph`, `mods/tabs-plus`, `mods/git-hub`, `mods/git-remote`, and `mods/scrollback`.
+- `herdr-app check` passes on `mods/spaces-plus`, `mods/worktree-plus`, `mods/status-quota`, `mods/workspace-status-plus`, `mods/tmux-prefix`, `mods/picker-copy`, `mods/git-graph`, `mods/tabs-plus`, `mods/git-hub`, `mods/git-remote`, `mods/link-nvim`, and `mods/scrollback`.
 - `herdr-app status` reports `"layout": "main-custom"` and `"errors": []`.

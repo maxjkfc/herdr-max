@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "Open link in editor",
+  "link_handlers": [
+    { "kind": "file", "pattern": ".*" }
+  ]
+}

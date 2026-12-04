@@ -24,6 +24,7 @@ A customized [Herdr](https://herdr.dev) desktop layout (`main-custom`) and mod s
 - Cloned from Herdr's `agents` (the sections `Needs you` / `Done` / `Working` / `Idle` and priority ordering are Herdr's). It adds:
   - **Counts in the header**: a red `2` chip (needs you) and a `● 1` (done) next to the title, with a tooltip each, so a waiting agent shows even when its section is folded. The bottom bar (`workspace-status-plus`) also counts `done` now, not only blocked.
   - **Session tags under each row** (omp, Claude Code, Codex): a second line of small tags with the machine, task progress (`7/7`), the PR it opened (`#52`, click opens it), context once it passes `60%`, and the first warning (same rules as the `agent-info` status block; hover for all). Only warnings and context at `85%`+ are colored. Idle agents stay one line unless a warning applies. The focused agent's row is framed. Numbers refresh every `15s` while the window is active and the list is wide enough to show them, one run per machine.
+  - **Dock badge**: while any agent is blocked, the macOS Dock icon carries a red count of how many need you, so a waiting agent shows even with the window minimized or covered (Herdr app 0.1.16+ `setBadge`).
 - **`Ctrl+A` → `I` (`Shift+I`)** jumps to the agent that needs you most: blocked before done, the most recent first. Herdr turns `done` into `idle` once you look at it, so a seen agent is not picked again. Nothing happens when no agent is waiting.
 
 ### 2. `worktree-plus` — Multi-Repo & GitHub Issue Worktree Manager (`Ctrl+A` → `G`)
@@ -98,6 +99,9 @@ A customized [Herdr](https://herdr.dev) desktop layout (`main-custom`) and mod s
 - Session discovery runs on the agent's machine. omp uses open session files, Claude Code uses its PID-indexed session metadata, and Codex uses open rollout files including descendant processes. Requires `jq` and `lsof`; cost estimates also need `sqlite3` and omp's model cache. Only polls while the Agent panel is visible and the window active.
 - **Incremental reads**: each session file's summary is saved on its own machine (`$TMPDIR/herdr-agent-info-*`, private to the user) with the byte offset read so far, so a poll reads only lines added since the last one; a line still being written waits for the next poll, and a file that shrank is read again from the start. The panel and the `agents-plus` row tags share the saved summaries (`probe.js` is mirrored into `agents-plus`).
 
+### 9. `link-nvim` — Open Clicked File Paths in Neovim
+- Ctrl/Cmd-click a file path in any terminal to open it in Neovim in a new split to the right, jumping to its line (and column) when the path carries them (`src/foo.rs:42`). The app resolves `~` and paths relative to the terminal's cwd and only offers existing files; URLs and links on other machines pass to the default handler (the browser). A view-less mod: only `link.js` with a `handleLink` export, registered in the layout root (`"link_handlers": ["link-nvim"]`, Herdr app 0.1.17+).
+
 ---
 
 ## Keybindings (`Ctrl+A` Prefix & Global)
@@ -120,6 +124,7 @@ A customized [Herdr](https://herdr.dev) desktop layout (`main-custom`) and mod s
 | `Ctrl+A` → `c` / `n` / `p` | `tab.*` | New tab / Next tab / Previous tab |
 | `Ctrl+A` → `J` / `K` (`Shift+J/K`) | `space.next` / `prev` | Next / Previous Space |
 | `Ctrl+Shift+L` | `layout.switch` | Toggle between `main-custom` and Herdr's default `main` layout |
+| `Cmd+M` | `window.minimize` | Minimize the window (macOS menu bar, Herdr app 0.1.16+) |
 
 ---
 
@@ -151,10 +156,15 @@ Paste into any agent running inside Herdr:
 | `Cmd+Ctrl+G` / `Cmd+Ctrl+Shift+G` | Scroll to top / bottom |
 | `Cmd+Shift+↑` / `↓` | Scroll half a page up / down |
 | `Cmd+Shift+Home` / `End` | Scroll to top / bottom |
+| `Cmd+A` | `terminal.select_all` — select all text in the focused terminal (Herdr app 0.1.16+) |
+
+## Pane gaps (Settings › Look)
+
+`main-custom` declares a **Pane gaps** option in its root (Herdr app 0.1.19+ `options`): **Flush** (edge to edge, no border or radius), **8** (the default, as installed) and **12** (roomier). The choice is saved in `settings.json` under `layouts.main-custom.pane_gaps` and applies without a reload.
 
 ## Agent Icons
 
-`programs.json` gives `omp` (Oh My Pi) its own icon in the Agents list and pane headers (`icons/omp.svg`, taken from [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi), MIT). `install.sh` copies the icon and only creates `programs.json` if you don't already have one.
+Since Herdr app 0.1.16, `omp` (Oh My Pi) has its own icon shipped by Herdr itself; `icons/omp.svg` is kept identical to it, because the app rewrites the folder's icons on start whenever they differ. `programs.json` gives it the name **Oh My Pi** and sets `tint: true` so the glyph follows the theme (the app's built-in entry is merged under it). `install.sh` copies the icon and only creates `programs.json` if you don't already have one.
 
 ## Button icons
 

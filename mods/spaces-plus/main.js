@@ -24,6 +24,7 @@ import {
   watchFolder,
   window,
   layout,
+  checking,
 } from "herdr";
 
 const wtHelper = () => `${home()}/.config/herdr-app/mods/worktree-plus/wt-helper.py`;
@@ -105,6 +106,10 @@ export default class SpacesPlus extends View {
 
   async checkClosedWorktrees() {
     if (this.scanningWt) return;
+    // herdr-app check runs init() with live exec but no window: its spaces() and panes()
+    // are not the running app's, so a worktree open there would look orphaned and be
+    // cleaned. Never scan from a check.
+    if (checking()) return;
     const sp = spaces();
     const pn = panes();
     const sig =
