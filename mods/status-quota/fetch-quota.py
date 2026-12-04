@@ -5,6 +5,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -258,15 +259,16 @@ def fetch_codex(now_ms, omp_rows):
     return {"id": "codex", "name": title, "icon": "icons/codex.svg", "error": "無紀錄", "items": []}
 
 
-AGY_GROUPS = {
-    ("Gemini Models", "Five Hour"): (1, "5h", "Gemini 5h"),
-    ("Gemini Models", "Weekly"): (2, "7d", "Gemini 7d"),
-    ("Claude and GPT models", "Five Hour"): (4, "C/G 5h", "Claude/GPT 5h"),
-    ("Claude and GPT models", "Weekly"): (5, "C/G 7d", "Claude/GPT 7d"),
-}
+# Compact sidebar labels for the groups and windows agy `/usage` reports. Anything
+# not listed here is still shown, under the name agy gave it.
+AGY_GROUPS = {"Gemini Models": "", "Claude and GPT models": "C/G"}
+AGY_WINDOWS = {"Five Hour": "5h", "Weekly": "7d"}
 
 
 def agy_binary():
+    found = shutil.which("agy")
+    if found:
+        return found
     for path in (os.path.join(HOME, ".local", "bin", "agy"), "/opt/homebrew/bin/agy", "/usr/local/bin/agy"):
         if os.access(path, os.X_OK):
             return path
@@ -301,21 +303,27 @@ def fetch_agy_usage(now_ms):
         if not who:
             return None
         by_key = {}
+        order = {}  # group -> first appearance, so the CLI's own order is kept
         for line in (data.get("response") or "").splitlines():
             parts = line.split("\t")
             if len(parts) < 4:
                 continue
             group, what, pct, reset = parts[:4]
-            window = "Weekly" if what.startswith("Weekly") else "Five Hour" if what.startswith("Five Hour") else None
-            if (group, window) not in AGY_GROUPS or not pct.endswith("%"):
+            if not pct.endswith("%"):
                 continue
-            rank, short_lbl, full_lbl = AGY_GROUPS[(group, window)]
+            win = re.sub(r"\s*Limit Remaining\s*$", "", what).strip()
+            # Known names get the compact sidebar labels; an unknown group or window
+            # (Google adds or renames them) is shown under its own name, not dropped.
+            win_lbl = AGY_WINDOWS.get(win, win)
+            grp_lbl = AGY_GROUPS.get(group, group)
+            short_lbl = f"{grp_lbl} {win_lbl}".strip()
+            order.setdefault(group, len(order))
             rem = max(0, min(100, int(pct[:-1])))
             resets_ms = iso_to_ms(reset) or None  # 1970-01-01 = window not started
-            by_key[short_lbl] = {
-                "_rank": rank,
+            by_key[(group, win)] = {
+                "_rank": (order[group], list(AGY_WINDOWS).index(win) if win in AGY_WINDOWS else len(AGY_WINDOWS)),
                 "label": short_lbl,
-                "fullLabel": full_lbl,
+                "fullLabel": f"{group} {win}",
                 "remaining": rem,
                 "used": 100 - rem,
                 "resetsAt": resets_ms,
