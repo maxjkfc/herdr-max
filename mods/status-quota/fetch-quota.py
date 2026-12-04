@@ -280,9 +280,12 @@ def fetch_gemini_accounts(now_ms, omp_rows):
                 continue
             rank, short_lbl, full_lbl = order_map[key]
             resets_ms = r["resets_at"]
+            # omp only records Antigravity usage while it uses that provider. A window
+            # that reset after the last snapshot says nothing about the new window:
+            # drop it instead of showing "100%, reset" built from a stale row.
+            if resets_ms and resets_ms <= now_ms and r["recorded_at"] < resets_ms:
+                continue
             used = r["used_fraction"] * 100.0
-            if resets_ms and resets_ms <= now_ms:
-                used = 0.0
             rem = max(0, min(100, round(100.0 - used)))
             # Keep the most constrained if duplicate rows exist
             if short_lbl not in by_key or rem < by_key[short_lbl]["remaining"]:
@@ -304,6 +307,18 @@ def fetch_gemini_accounts(now_ms, omp_rows):
                     "account": email,
                     "icon": "icons/antigravity.svg",
                     "items": items,
+                }
+            )
+        else:
+            days = max(1, int((now_ms - max(r["recorded_at"] for r in rows)) / 86400000))
+            accounts.append(
+                {
+                    "id": f"agy-{short_acct}",
+                    "name": f"Gemini ({short_acct})",
+                    "account": email,
+                    "icon": "icons/antigravity.svg",
+                    "error": f"無最新紀錄（{days} 天前）",
+                    "items": [],
                 }
             )
     return accounts
