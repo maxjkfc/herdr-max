@@ -5,6 +5,30 @@
     "version": "0.1.12"
   },
   "toast": "toast-plus",
+  "link_handlers": ["link-nvim"],
+  "options": {
+    "pane_gaps": {
+      "kind": "choice",
+      "label": "Pane gaps",
+      "description": "Spacing around the panes in the work area.",
+      "default": "8",
+      "choices": [
+        { "value": "flush", "label": "Flush" },
+        { "value": "8", "label": "8" },
+        { "value": "12", "label": "12" }
+      ],
+      "set": {
+        "flush": {
+          "work-body": { "padding": 0, "gap": 0 },
+          "main": { "content": { "pane": { "gap": 0, "border": null, "radius": 0 } } }
+        },
+        "12": {
+          "work-body": { "padding": 12, "gap": 12 },
+          "main": { "content": { "pane": { "gap": 12, "radius": 14 } } }
+        }
+      }
+    }
+  },
   "type": "row",
   "children": [
     {

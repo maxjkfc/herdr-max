@@ -3,7 +3,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, exec, hc, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, exec, hc, theme, shared, setShared, setAgentOrder, setBadge, checking, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { counts } from "./logic.js";
 import { SUMMARY, JQ_STEP, JQ_BRIEF, CTX_WARN, alertsOf, ctxPct, kindOf, modelsFor } from "./probe.js";
 
@@ -301,6 +301,16 @@ export default class Agents extends View {
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
   }
 
+  // The Dock icon's red label: how many agents need you. Set only on change; the badge
+  // doesn't outlive the app, so the first render after a start (re)sets it.
+  badge(count) {
+    if (checking()) return;
+    const text = count > 0 ? String(count) : null;
+    if (text === this.badgeFor) return;
+    this.badgeFor = text;
+    setBadge(text);
+  }
+
   render(cx) {
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
@@ -308,6 +318,7 @@ export default class Agents extends View {
     const sort = sortOf();
     let list = agents();
     const n = counts(list);
+    this.badge(n.blocked);
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
     this.migratePins(all);
