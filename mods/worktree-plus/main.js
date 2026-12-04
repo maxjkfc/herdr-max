@@ -15,6 +15,7 @@ import {
   setShared,
 } from "herdr";
 import { linkProjectSkills } from "./skilllink.js";
+import { slug } from "./slug.js";
 
 const helperPath = () => `${home()}/.config/herdr-app/mods/worktree-plus/wt-helper.py`;
 const ROOT = (userHome) => `${userHome}/.herdr/worktrees`;
@@ -25,10 +26,6 @@ function tilde(path, userHome) {
   if (!path || !userHome) return path ?? "";
   const [p, h] = [path, userHome].map((s) => s.replace(/\\/g, "/"));
   return p.startsWith(h) ? `~${p.slice(h.length)}` : path;
-}
-
-function slug(branch) {
-  return branch.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
 }
 
 function makeTimestampBranch(now = new Date()) {
