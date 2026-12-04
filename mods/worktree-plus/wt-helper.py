@@ -217,9 +217,13 @@ def remove_wt(folder, delete_branch=False):
     top_dir = r["top"]
     branch = r.get("branch")
     try:
-        subprocess.check_call(["git", "-C", main_dir, "worktree", "remove", "--force", top_dir], stderr=subprocess.STDOUT, timeout=8)
+        # check_output, not check_call: only it keeps git's message in the exception. A big
+        # worktree can take a while to delete, so the wait is long.
+        subprocess.check_output(["git", "-C", main_dir, "worktree", "remove", "--force", top_dir], stderr=subprocess.STDOUT, timeout=600)
     except subprocess.CalledProcessError as e:
-        return {"ok": False, "error": e.output.decode("utf-8", "ignore").strip()}
+        return {"ok": False, "error": (e.output or b"").decode("utf-8", "ignore").strip() or "git worktree remove failed"}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "git worktree remove timed out"}
     if delete_branch and branch and branch not in ("main", "master", "HEAD"):
         try:
             subprocess.call(["git", "-C", main_dir, "branch", "-D", branch], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)

@@ -7,6 +7,7 @@ import {
   theme,
   spaces,
   panes,
+  terminals,
   focused,
   exec,
   home,
@@ -369,14 +370,27 @@ export default class WorktreePlus extends View {
           (s) => s.id === this.targetSpaceId || (this.repo?.top && place(s) === this.repo.top)
         );
         if (sp) {
+          const tabs = new Set((sp.tabs ?? []).map((c) => c.id));
+          const closing = new Set(panes().filter((p) => p.terminal && tabs.has(p.tab)).map((p) => p.terminal));
           run("space.close", { id: sp.id, confirmed: true });
+          // Closing queues the kills: git cannot remove the folder while those programs still write to it.
+          const deadline = Date.now() + 10_000;
+          while (closing.size && terminals().some((x) => x.state === "live" && closing.has(x.address))) {
+            if (Date.now() >= deadline) {
+              this.error = "這個 Space 的 terminal 還沒停止，請再按一次 Enter";
+              this.busy = false;
+              cx.notify();
+              return;
+            }
+            await cx.sleep(50);
+          }
         }
         if (kind === "keep" && this.repo?.top) {
           await exec("python3", [helperPath(), "keep-wt", this.repo.top]);
         } else if (kind === "rm-all" || kind === "rm-dir") {
           const args = [helperPath(), "remove-wt", this.repo.top];
           if (kind === "rm-all") args.push("--delete-branch");
-          const r = await exec("python3", args);
+          const r = await exec("python3", args, { timeout: 620000 });
           const res = r.stdout.trim() ? JSON.parse(r.stdout) : { ok: false, error: r.stderr };
           if (!res.ok) {
             this.error = res.error || "刪除 Worktree 失敗";
