@@ -28,6 +28,10 @@ const etaText = (p, it) => {
 
 const scriptPath = () => `${home()}/.config/herdr-app/mods/status-quota/fetch-quota.py`;
 const POLL_MS = 120_000;
+// fetch-quota.py is bounded by agy's 25s; a refresh still unsettled after STUCK_MS
+// (an exec promise that never resolves) must not block every later poll.
+const EXEC_MS = 45_000;
+const STUCK_MS = 60_000;
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -88,6 +92,8 @@ function providerIconEl(p, size) {
 export default class StatusQuota extends View {
   init(_props, cx) {
     this.loading = false;
+    this.loadingAt = 0;
+    this.runId = 0;
     this.folded = localStorage.getItem("status-quota.folded") === "1";
     this.lastAutoKey = "";
     this.handle = cx.focus_handle();
@@ -111,16 +117,18 @@ export default class StatusQuota extends View {
   }
 
   async refresh(force, cx) {
-    if (this.loading) return;
+    if (this.loading && Date.now() - this.loadingAt < STUCK_MS) return;
     // herdr-app check has no window, and a minimized or covered one shows no one:
     // don't hit the quota APIs for either.
     if (checking() || !window()?.visible) return;
+    const runId = ++this.runId;
     this.loading = true;
+    this.loadingAt = Date.now();
     setShared("status-quota.loading", true);
     cx.notify();
     try {
       const args = force ? [scriptPath(), "--force"] : [scriptPath()];
-      const r = await exec("python3", args);
+      const r = await exec("python3", args, { timeout: EXEC_MS });
       if (r.code === 0 && r.stdout.trim()) {
         const data = JSON.parse(r.stdout);
         setShared("status-quota.data", data);
@@ -130,8 +138,11 @@ export default class StatusQuota extends View {
         }
       }
     } catch {}
-    this.loading = false;
-    setShared("status-quota.loading", false);
+    // A newer refresh took over after this one looked stuck: leave its flag alone.
+    if (runId === this.runId) {
+      this.loading = false;
+      setShared("status-quota.loading", false);
+    }
     cx.notify();
   }
 
