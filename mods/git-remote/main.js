@@ -68,7 +68,7 @@ export default class GitHub extends View {
     this.tab = shared("git-remote.tab") ?? "prs";
     this.f = remembered("filters", null) ?? { prs: { state: "open", mine: false }, issues: { state: "open", mine: false }, actions: { failing: false, branch: false } };
     this.limit = PAGE; this.data = {}; this.locals = {}; this.query = "";
-    this.selectedIdx = 0; this.inlineMergeRef = null; this.mergingRef = null;
+    this.selectedIdx = 0; this.inlineMergeRef = null; this.mergingRef = null; this.readyRef = null;
     this.input = InputState.new({ placeholder: "篩選標題、#編號、分支或作者…" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.limit = PAGE; this.selectedIdx = 0; cx.notify(); });
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
@@ -309,6 +309,24 @@ export default class GitHub extends View {
     });
     cx.notify();
   }
+  // Draft → ready for review (`gh pr ready`); the card refreshes so the Draft badge goes and Merge opens up.
+  markReady(item, cx) {
+    if (this.readyRef) return;
+    this.readyRef = refOf(item);
+    cx.spawn(async (cx) => {
+      try {
+        await gh(["pr", "ready", String(item.number), "-R", item.repo]);
+        notify({ title: `PR #${item.number} 已標記為 Ready for review`, body: item.title, level: "success", timeout: 3000 });
+        setShared("git-remote.changed", { repo: item.repo, at: Date.now() });
+        this.refresh(cx);
+      } catch (e) {
+        notify({ title: `標記 #${item.number} 為 Ready 失敗`, body: String(e?.message ?? e), level: "error" });
+      } finally {
+        this.readyRef = null; cx.notify();
+      }
+    });
+    cx.notify();
+  }
   openFirst() {
     const tab = this.shownTab(), items = this.filteredItems(tab);
     if (tab === "actions") return items[0] && this.openRun(items[0]);
@@ -378,6 +396,10 @@ export default class GitHub extends View {
       // Row 3: Always-visible action pills
       .child(h_flex().gap(6).pt(2).items_center()
         .child(button(`pr-diff-${refOf(item)}`, `⇄ Diff${item.changedFiles ? ` (${item.changedFiles})` : ""}`, t, (_e, cx) => { cx.stop_propagation(); this.open(item, "pr"); }, { small: true }))
+        .when(isOpen && item.isDraft, (e) => e.child(button(`pr-ready-${refOf(item)}`, "Ready", t, (_e, cx) => { cx.stop_propagation(); this.markReady(item, cx); }, {
+          small: true, primary: true, color: p.open, icon: "pr-open", enabled: this.readyRef !== refOf(item),
+          tooltip: "把草稿 PR 轉為 Ready for review（gh pr ready）",
+        })))
         .when(isOpen, (e) => e.child(button(`pr-m-btn-${refOf(item)}`, mergeExpanded ? "Cancel" : "⑂ Merge…", t, (_e, cx) => {
           cx.stop_propagation();
           this.inlineMergeRef = mergeExpanded ? null : refOf(item);

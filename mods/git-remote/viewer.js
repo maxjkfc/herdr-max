@@ -177,6 +177,12 @@ export class Viewer {
     cx.notify();
   }
 
+  // Draft → ready for review: `gh pr ready`, then the dialog reloads so the Draft state and the merge buttons update.
+  markReady(cx) {
+    if (!this.pr() || !this.open() || !this.item?.isDraft || this.busy) return;
+    this.act("標記為 Ready 中…", "ready", [], cx, () => notify({ title: `PR #${this.number} 已標記為 Ready for review`, body: this.item?.title ?? "", level: "success", timeout: 3000 }));
+  }
+
   onKey(e, cx) {
     const k = e.key;
     if (this.typing) {
@@ -214,6 +220,9 @@ export class Viewer {
       cx.stop_propagation();
     } else if (k === "b" && this.pr()) {
       this.mergePr("rebase", cx);
+      cx.stop_propagation();
+    } else if (k === "d" && this.pr() && this.open() && this.item.isDraft) {
+      this.markReady(cx);
       cx.stop_propagation();
     } else if (k === "x" && this.pr() && this.open()) {
       this.checkout();
@@ -452,6 +461,10 @@ export class Viewer {
         .child(div().font_semibold().text_color(t.foreground).child(blocked ? `無法合併：${blocked}` : "可安全合併（無衝突）"))
         .child(div().flex_1())
         .child(div().text_size(11.5).text_color(t.muted).child(checkSummary)))
+      .when(i.isDraft, (e) => e.child(button("pr-ready", "Ready for review [D]", t, (_e, cx) => this.markReady(cx), {
+        primary: true, color: p.open, icon: "pr-open", small: true, enabled: !this.busy,
+        tooltip: "按 D 把草稿 PR 轉為可審查（gh pr ready）；之後才能合併",
+      })))
       .child(h_flex().gap(8).flex_wrap().children(METHODS.map(([m, label, ic, keyHint]) =>
         button(`pr-merge-${m}`, `${label} [${keyHint}]`, t, (_e, cx) => this.mergePr(m, cx), {
           primary: m === "merge",
