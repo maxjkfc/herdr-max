@@ -82,6 +82,7 @@ A customized [Herdr](https://herdr.dev) desktop layout (`main-custom`) and mod s
 - **88% × 92% PR & Issue Dialog**:
   - **Conversation & Timeline**: Markdown with inline images, comments, review verdicts, labels, assignees, and close/reopen/comment composer.
   - **Files Changed (Diff) Tab**: Folder-tree file column with a filter box (`+`/`−` counts, collapsible folders) + virtualized unified diff viewer inside the PR dialog. The commit dialog in `git-graph` uses the same layout; `filetree.js` exists in both mods and must stay identical (a mod cannot import another mod's files).
+  - **Draft → Ready**: a draft PR shows a **Ready** button on its card and **Ready for review [D]** in the dialog; both run `gh pr ready` and refresh, after which Merge is available.
   - **Direct PR Merge**: Embedded in `mergeBox` with **Merge commit / Squash and merge / Rebase and merge** confirmation and `--match-head-commit` SHA guard.
 - **1-Click Issue → Herdr Worktree (`spaces-plus` + `worktree-plus` integration)**:
   - Click the branch icon on any hovered Issue row, or click **Open Worktree** inside the Issue dialog, to automatically create `~/.herdr/worktrees/<repo>/feat/issue-<N>-<slug>`, bind `🎯 #<N>` in `shared("worktree-plus.meta")`, and switch to the new nested Worktree Space.
