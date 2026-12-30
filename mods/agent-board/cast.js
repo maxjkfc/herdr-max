@@ -37,5 +37,5 @@ export const CAST8 = [
   { id: "c12", top: { working: 0.012, blocked: 0.012, done: 0.0, idle: 0.221 } },
 ];
 
-/** The 8-bit furniture. */
-export const PROPS8 = { "shelf": 0.764, "plant": 0.781, "stove": 0.572, "cabinet": 1.065, "lounge": 1.394, "window-day": 0.873, "window-night": 0.878, "board": 0.925, "picture": 0.662 };
+/** The 8-bit office's furniture. */
+export const PROPS8 = { "plant": 0.781, "lounge": 1.394, "picture": 0.662, "cooler": 0.38, "copier": 1.029, "vending": 0.694, "counter": 1.32, "window-day": 1.365, "window-night": 1.365, "board": 1.298, "shelf": 0.711 };
