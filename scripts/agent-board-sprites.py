@@ -9,6 +9,9 @@ their measurements as JSON (what mods/agent-board/cast.js holds).
   c01.png, c02.png, ...  one character each as a 2x2 sheet: typing (top left), an arm raised for help (top right),
                          cheering (bottom left), asleep on the desk (bottom right); always behind a small wooden
                          desk with a laptop seen from behind, from the front, with a white margin around each pose.
+  r01.png, r02.png, ...  the same characters off duty, one picture each: sitting on a floor cushion with a cup of
+                         tea, no desk (made by giving the model cNN.png as the character to repeat).
+  helper.png             the little sprite that stands for a sub-agent, typing on a tiny laptop.
   propsA.png             2x2: a bookshelf, a tall houseplant, a pot-belly stove with a kettle, a tea cabinet.
   propsB.png             one group: a sofa with a sleeping cat, a coffee table, a rug.
   propsC.png             2x2: a window by day, the same window at night, a cork board, a framed painting.
@@ -87,6 +90,18 @@ def save(img, path):
     img.save(path, "WEBP", quality=86, method=6)
 
 
+def alone(path, size):
+    """A sheet with one drawing → that drawing on a square of `size`, as large as fits, standing on the bottom edge."""
+    rgba = cut_out(path)
+    x0, y0, x1, y1 = box(rgba)
+    img = Image.fromarray(rgba[y0:y1, x0:x1], "RGBA")
+    k = size / max(img.size)
+    img = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    canvas.paste(img, ((size - img.width) // 2, size - img.height))
+    return canvas
+
+
 def main(src, dst):
     src, dst = Path(src), Path(dst)
     dst.mkdir(parents=True, exist_ok=True)
@@ -109,6 +124,10 @@ def main(src, dst):
             save(canvas, dst / f"{sheet.stem}-{state}.webp")
             tops[state] = round(1 - img.height / SPRITE, 3)
         cast[sheet.stem] = tops
+    for sheet in sorted(src.glob("r[0-9][0-9].png")):
+        save(alone(sheet, SPRITE), dst / f"c{sheet.stem[1:]}-rest.webp")
+    if (src / "helper.png").exists():
+        save(alone(src / "helper.png", 256), dst / "helper.webp")
     for name, names in PROPS.items():
         sheet = src / f"{name}.png"
         if not sheet.exists():

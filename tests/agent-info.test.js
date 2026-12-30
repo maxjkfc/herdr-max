@@ -315,9 +315,28 @@ test("SUMMARY with JQ_BOARD: what the board shows per agent, refs newest first",
     expect(row).toMatchObject({ a: "t1", repo: "o/r", prompt: "再開一張", pr: "https://github.com/o/r/pull/21", plan: null });
     expect(row.refs.map((x) => x.n)).toEqual([5, 20, 21, 12, 7]);
     expect(row.asks.length).toBe(2);
+    expect(row.helpers).toEqual([]);
   } finally {
     holder.kill();
   }
+});
+
+test("SUMMARY with JQ_BOARD: the sub-agents at work and what the last tool call works on", () => {
+  const holder = hold(main, subs.nested);
+  try {
+    const r = Bun.spawnSync(["sh", "-c", SUMMARY, "sh", `t1 omp ${holder.pid}`, JQ_STEP, JQ_BOARD, "{}"], { env });
+    expect(JSON.parse(r.stdout.toString().trim()).helpers).toEqual(["A.Inner"]);
+  } finally {
+    holder.kill();
+  }
+  const file = join(root, "aim.jsonl");
+  const call = (name, args) => reply("2026-01-01T00:00:01Z", [{ type: "toolCall", name, arguments: args }], usage(1, 0));
+  const last = (...rows) => { writeFileSync(file, jsonl(...rows)); return one("omp", file).target; };
+  expect(last(call("read", { path: "/code/x/src/app.ts:10-20" }))).toEqual({ tool: "read", what: "/code/x/src/app.ts:10-20" });
+  expect(last(call("edit", { input: "@@:open src/main.js\n@@:find\na\n@@:rep\nb\n" }))).toEqual({ tool: "edit", what: "src/main.js" });
+  expect(last(call("edit", { input: "*** Begin Patch\n[/code/x/a.js#AB12]\nPUT 1:\n+x\n" }))).toEqual({ tool: "edit", what: "/code/x/a.js" });
+  expect(last(call("bash", { command: "bun test" }))).toEqual({ tool: "bash", what: "bun test" });
+  expect(last(call("todo", { op: "view" }))).toEqual({ tool: "todo", what: "" });
 });
 
 test("tokens split by model when the session switches models, side calls marked", () => {

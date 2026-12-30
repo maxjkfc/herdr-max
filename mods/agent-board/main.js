@@ -1,15 +1,16 @@
 // Every agent on one screen, as an office: each agent is a character at a desk with what it is doing now above its
-// head, and one that needs you raises its hand. A click opens what you and it said to each other, its tasks and the
-// issues and PRs its session worked with. Opens as a dialog (Ctrl+A → B, or the board button in the Agents header).
+// head, and one that needs you raises its hand; an idle one leaves its desk for the lounge, and its sub-agents sit
+// by it as little helpers. A click opens what you and it said to each other (and lets you answer), its tasks and
+// the issues and PRs its session worked with. Opens as a dialog (Ctrl+A → B, or the board button in the Agents header).
 // The pictures are in art/: a cast of painted characters, each in four poses at its desk, and the room's furniture
 // (watercolors from an image model, cut by scripts/agent-board-sprites.py; cast.js holds their measurements).
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, Input, InputState, ScrollHandle } from "gpui-base";
 import { agents, checking, closeOverlay, exec, hc, props, run, settings, theme, window } from "herdr";
 import { JQ_BOARD, JQ_STEP, SUMMARY, CTX_WARN, ago, alertsOf, ctxPct, fmtCost, kindOf, modelsFor } from "./probe.js";
 import { CAST, PROPS } from "./cast.js";
-import { SEAT_GAP, SEAT_W, assign, clean, home, layout, lead, loungeHeight, move, oneLine, paras, parseRefs, prune, refView, refsQuery, seats, slugOf, span, wanted } from "./logic.js";
+import { SEAT_GAP, SEAT_W, assign, clean, home, layout, lead, loungeHeight, oneLine, paras, parseRefs, prune, refView, refsQuery, restFit, seats, slugOf, span, step, toolChip, wanted } from "./logic.js";
 
 const POLL_MS = 10000;
 const RETRY_MS = 5 * 60000; // a GitHub lookup that failed is not tried again sooner
@@ -27,7 +28,12 @@ const INK = "#4a3528", FADED = "#8a7560";
 const SPRITE = 150; // a character's square in a seat SEAT_W wide
 // The lounge, left to right, each piece's height as a share of the tallest: two on the left, the sofa, three on the right.
 const LOUNGE = [["shelf", 1], ["plant", 0.8], ["lounge", 0.85], ["plant", 0.65], ["stove", 0.9], ["cabinet", 0.7]];
-const LOUNGE_WIDE = LOUNGE.reduce((sum, [name, tall]) => sum + tall * PROPS[name], 0) + 0.6; // with the gaps between
+const wideOf = (pieces) => pieces.reduce((sum, [name, tall]) => sum + tall * PROPS[name] + 0.08, 0); // with a gap each
+const LOUNGE_WIDE = wideOf(LOUNGE) + 0.2;
+// With people in it the furniture stands at its two ends, and the right end goes first when they need the room.
+const NOOK = [[["shelf", 1], ["lounge", 0.8]], [["plant", 0.65], ["stove", 0.9], ["cabinet", 0.7]]];
+const ROOMS = ["#c0504d", "#4f7fa8", "#6f9a5b", "#d9a441", "#8a6fa8", "#3f8f8f"]; // a Space's patch of floor, washed thin
+const HELPERS_SHOWN = 3;
 
 // sh -c LOOKUP sh <folder> <GraphQL query>: asks GitHub as the account the folder's nearest .envrc names with
 // "gh auth token --user NAME" (git-remote's convention), else as gh's active one. Prints gh's JSON, or nothing.
@@ -55,8 +61,10 @@ function clock(ms, seconds = true) {
   return `${two(d.getHours())}:${two(d.getMinutes())}${seconds ? `:${two(d.getSeconds())}` : ""}`;
 }
 
-// How tall seat() draws a seat at scale `u`: the bubble, the character and two lines of text.
-const seatHeight = (u) => { const k = Math.min(u, TEXT_MAX); return 28 + 68 * k + SPRITE * u; };
+// How tall seat() draws a seat at scale `u`: the bubble with its tag, the character, two lines of text and the bar.
+const seatHeight = (u) => { const k = Math.min(u, TEXT_MAX); return 30 + 82 * k + SPRITE * u; };
+// How full an agent's context is, as a color: plenty left, getting full, nearly out.
+const ctxColor = (pct) => (pct >= CTX_WARN ? "#c0504d" : pct >= CTX_SHOW ? "#d9a441" : "#6f9a5b");
 const prop = (name, tall) => image(`${ART}/${name}.webp`).flex_none().h(tall).w(tall * PROPS[name]);
 // The pose a character is drawn in for an agent's state.
 const poseOf = (who, status) => (status in who.top ? status : "working");
@@ -91,6 +99,14 @@ export default class AgentBoard extends View {
     this.looks = new Map(); // address → its character
     this.sel = null;
     this.talk = null; // the agent whose conversation is open
+    // What you type to that agent. While the keyboard is in it, the board's own keys are off.
+    this.input = InputState.new({ placeholder: "直接跟它說…（Enter 送出）" });
+    this.typing = false;
+    this.sending = false;
+    this.note = null; // { ok, text }: how the last send went
+    this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+    this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    this.input.on("submit", (_e, cx) => this.say(cx));
     this.at = 0;
     this.polling = false;
     this.looking = false;
@@ -207,37 +223,81 @@ export default class AgentBoard extends View {
     run("pane.focus", { pane: a.pane });
   }
 
-  key(e, cx, list, cols) {
+  // Opens an agent's conversation (or, with null, closes it) with an empty line to type on.
+  turnTo(address, cx) {
+    this.talk = address;
+    if (address) this.sel = address;
+    this.note = null;
+    this.input.set_value("");
+    this.handle.focus();
+    cx.notify();
+  }
+
+  // Sends what was typed to the agent whose conversation is open, as if typed in its terminal. hc refuses while
+  // the agent waits at a question or a permission dialog: that one is answered in the terminal.
+  say(cx) {
+    const address = this.talk, text = this.input.value().trim();
+    if (!address || !text || this.sending) return;
+    this.sending = true;
+    this.note = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await hc(["send", address, text]);
+        if (r.code === 0) {
+          this.input.set_value("");
+          this.note = { ok: true, text: "已送出，它收到了。" };
+        } else {
+          let why = oneLine(r.stderr || r.stdout);
+          try { why = JSON.parse(r.stderr).error.message ?? why; } catch { /* not hc's JSON */ }
+          this.note = { ok: false, text: `沒送出去：${why || `hc 結束碼 ${r.code}`}` };
+        }
+      } catch (e) {
+        this.note = { ok: false, text: `沒送出去：${String(e.message ?? e)}` };
+      } finally {
+        this.sending = false;
+        cx.notify();
+      }
+      this.poll(cx);
+    });
+  }
+
+  // `list`: everyone in key order, the `desks` first seats in `cols` columns and the rest in the lounge.
+  key(e, cx, list, cols, desks) {
     const m = e.modifiers ?? {};
     if (m.control || m.alt || m.platform) return;
     const k = e.key;
+    // Typing to an agent: the keys are the text's. Esc hands the keyboard back to the board.
+    if (this.typing) {
+      if (k === "escape") { cx.stop_propagation(); this.handle.focus(); }
+      return;
+    }
     const at = list.findIndex((a) => a.address === this.sel);
     const dir = { h: "left", j: "down", k: "up", l: "right", left: "left", down: "down", up: "up", right: "right" }[k];
     if (k === "r") { cx.stop_propagation(); return this.poll(cx); }
     if (this.talk) {
-      // The conversation window: Enter goes to the agent, left and right turn to its neighbors.
+      // The conversation window: Enter goes to the agent, i starts typing to it, left and right turn to its neighbors.
       cx.stop_propagation();
-      if (k === "escape" || k === "q") this.talk = null;
-      else if (k === "enter") return list[at] ? this.go(list[at]) : undefined;
-      else if (dir === "left" || dir === "right") {
-        const next = list[at + (dir === "left" ? -1 : 1)];
-        if (next) this.sel = this.talk = next.address;
-      } else return;
-      return cx.notify();
+      if (k === "escape" || k === "q") return this.turnTo(null, cx);
+      if (k === "enter") return list[at] ? this.go(list[at]) : undefined;
+      if (k === "i") return list[at]?.status === "blocked" ? undefined : this.input.focus();
+      const next = dir === "left" || dir === "right" ? list[at + (dir === "left" ? -1 : 1)] : null;
+      if (next) this.turnTo(next.address, cx);
+      return;
     }
     if (k === "escape" || k === "q") { cx.stop_propagation(); return this.close(); }
     if (k === "enter" || k === "space") {
       cx.stop_propagation();
-      if (list[at]) { this.talk = list[at].address; cx.notify(); }
+      if (list[at]) this.turnTo(list[at].address, cx);
       return;
     }
     if (/^[1-9]$/.test(k)) { cx.stop_propagation(); if (list[Number(k) - 1]) this.go(list[Number(k) - 1]); return; }
     if (!dir) return;
     cx.stop_propagation();
-    const next = move(at, dir, cols, list.length);
+    const next = step(at, dir, cols, desks, list.length - desks);
     if (next < 0) return;
     this.sel = list[next].address;
-    this.scroll.scroll_to_item(Math.floor(next / cols));
+    if (next < desks) this.scroll.scroll_to_item(Math.floor(next / cols));
     cx.notify();
   }
 
@@ -285,11 +345,17 @@ export default class AgentBoard extends View {
       : a.status === "blocked" ? { label: "等你", color: t.blocked, text: said || "等你回應" }
       : a.status === "done" ? { label: "結果", color: t.done, text: said || "完成了" }
       : { label: "結果", color: t.dim, text: said || "閒置" };
+    const tab = /^\d+$/.test(a.tab_name ?? "") ? null : a.tab_name;
     return {
       x, s, live, state,
       machine: machineOf(a.address),
       title: clean(s?.title) || clean(a.title) || a.program?.name || a.address,
-      where: [a.space_name, /^\d+$/.test(a.tab_name ?? "") ? null : a.tab_name].filter(Boolean).join(" / "),
+      tab,
+      where: [a.space_name, tab].filter(Boolean).join(" / "),
+      // The tool of the step it is on, with what the call works on when the log's last call is that tool's.
+      tool: a.status === "working" && step?.tool ? toolChip(step.tool, s.target?.tool === step.tool ? s.target.what : "") : null,
+      helpers: a.status === "idle" ? [] : x?.helpers ?? [],
+      ctx: s ? ctxPct(s) : null,
     };
   }
 
@@ -300,11 +366,13 @@ export default class AgentBoard extends View {
     const who = CAST[this.looks.get(a.address) ?? 0];
     const on = a.address === this.sel;
     const quiet = a.status === "idle";
-    const sub = [f.where || a.program?.name, f.machine].filter(Boolean).join(" · ");
+    const sub = [f.tab, f.machine].filter(Boolean).join(" · "); // the Space is on the door plate
     const k = Math.min(u, TEXT_MAX);
     const say = 11 * k;
     const size = SPRITE * u, wide = SEAT_W * u - 12;
     const pic = icon(a.program, 12 * k, FADED);
+    const small = size * 0.25;
+    const extra = f.helpers.length - HELPERS_SHOWN;
     const badge = () => div().absolute().right(-4).top(-9 * k).w(18 * k).h(18 * k).rounded(9 * k).flex().items_center().justify_center();
     const mark = a.status === "blocked" ? badge().bg(t.blocked).text_size(12 * k).font_bold().text_color("#ffffff").child("!").loop("opacity", { from: 0.5, to: 1, period: 900 })
       : a.status === "done" ? badge().bg(t.done).child(svg(`${ICON}/check.svg`).size(11 * k).text_color("#ffffff"))
@@ -315,13 +383,23 @@ export default class AgentBoard extends View {
       .border_1().border_color(on ? INK + "99" : "#00000000").when(on, (el) => el.bg(INK + "14"))
       // Under the conversation window a seat takes no pointer.
       .when(!this.talk, (el) => el.cursor_pointer().hover((s) => s.bg(INK + "0c"))
-        .on_click((_e, cx) => { this.sel = this.talk = a.address; cx.notify(); }))
-      .child(div().relative().flex_none().w(wide).h(size + say * 3 + 14)
+        .on_click((_e, cx) => this.turnTo(a.address, cx)))
+      .child(div().relative().flex_none().w(wide).h(size + say * 3 + 14 + 12 * k)
         .child(div().absolute().left((wide - size) / 2).bottom(0).child(figure(who, a.status, u)))
+        // Its sub-agents at work: little helpers on the floor by the desk.
+        .when(f.helpers.length > 0, (el) => el.child(h_flex().id(`helpers-${a.address}`).absolute().right(0).bottom(0).items_end()
+          .tooltip(`${f.helpers.length} 個子代理在工作：${f.helpers.join("、")}`)
+          .children(f.helpers.slice(0, HELPERS_SHOWN).map((_name, i) => div().relative().flex_none().w(small * 0.8).h(small)
+            .child(image(`${ART}/helper.webp`).absolute().left(-small * 0.1).top(0).w(small).h(small)
+              .loop("top", { from: 0, to: -1.2 * u, period: 700 + i * 160 }))))
+          .when(extra > 0, (el) => el.child(div().flex_none().pb(small * 0.2).text_size(10 * k).font_semibold().text_color(INK).child(`+${extra}`)))))
         .child(div().id(`say-${a.address}`).absolute().left(0).right(0).bottom(size * (1 - who.top[poseOf(who, a.status)]) + 4 * u).tooltip(f.state.text)
-          .child(div().max_h(say * 3 + 8).overflow_hidden().px(7).py(3).rounded(12).bg(SHEET)
+          .child(div().max_h(say * 3 + 8 + (f.tool ? 5 * k : 0)).overflow_hidden().px(7).pt(f.tool ? 3 + 5 * k : 3).pb(3).rounded(12).bg(SHEET)
             .border_1().border_color(quiet ? "#c9b99a" : f.state.color)
             .text_center().text_size(say).text_color(quiet ? FADED : INK).child(f.state.text))
+          // The tool in use, pinned on the bubble's corner.
+          .when(Boolean(f.tool), (el) => el.child(div().absolute().left(8).top(-8 * k).max_w(wide * 0.8).h(15 * k).px(5 * k).rounded(4).bg(WOOD)
+            .flex().items_center().text_size(9 * k).font_semibold().text_color(SHEET).child(div().truncate().child(f.tool))))
           .when(Boolean(mark), (el) => el.child(mark))))
       .child(h_flex().id(`name-${a.address}`).w_full().px(6).gap(5 * k).items_center().justify_center().tooltip(f.title)
         .when(index < 9, (el) => el.child(div().flex_none().w(15 * k).h(15 * k).rounded(4).bg(INK + "20")
@@ -329,8 +407,32 @@ export default class AgentBoard extends View {
         .child(div().min_w(0).truncate().text_size(12 * k).font_semibold().text_color(INK).child(f.title)))
       .child(h_flex().w_full().gap(5).items_center().justify_center().text_size(10.5 * k).text_color(FADED)
         .when(Boolean(pic), (el) => el.child(pic))
-        .child(div().min_w(0).truncate().child(sub))
-        .when(a.since != null, (el) => el.child(div().flex_none().child(span(now - a.since)))));
+        .when(Boolean(sub), (el) => el.child(div().min_w(0).truncate().child(sub)))
+        .when(a.since != null, (el) => el.child(div().flex_none().child(span(now - a.since)))))
+      // How full its context is, like a health bar.
+      .when(f.ctx != null, (el) => el.child(div().id(`ctx-${a.address}`).flex_none().w(wide * 0.5).h(4 * k).mt(2).rounded(2 * k).bg(INK + "22")
+        .tooltip(`上下文已用 ${f.ctx}%`)
+        .child(div().h_full().w(wide * 0.5 * Math.min(100, f.ctx) / 100).rounded(2 * k).bg(ctxColor(f.ctx)))));
+  }
+
+  // An idle agent off duty in the lounge: its character with tea, its title and where it belongs. `size` is the
+  // picture's side; what it last said is in the tooltip.
+  rester(t, a, index, now, size) {
+    const f = this.facts(t, a);
+    const who = CAST[this.looks.get(a.address) ?? 0];
+    const on = a.address === this.sel;
+    const text = Math.max(11, Math.min(14, size / 13));
+    return v_flex().id(`seat-${a.address}`).flex_none().w(size * 1.2).items_center().rounded(12).tooltip(`${f.title}：${f.state.text}`)
+      .border_1().border_color(on ? INK + "99" : "#00000000").when(on, (el) => el.bg(INK + "14"))
+      .when(!this.talk, (el) => el.cursor_pointer().hover((s) => s.bg(INK + "0c"))
+        .on_click((_e, cx) => this.turnTo(a.address, cx)))
+      .child(image(`${ART}/${who.id}-rest.webp`).flex_none().w(size).h(size))
+      .child(h_flex().w_full().px(3).gap(4).items_center().justify_center()
+        .when(index < 9, (el) => el.child(div().flex_none().w(text * 1.3).h(text * 1.3).rounded(4).bg(INK + "20")
+          .text_size(text * 0.8).font_semibold().text_color(INK).flex().items_center().justify_center().child(String(index + 1))))
+        .child(div().min_w(0).truncate().text_size(text).font_semibold().text_color(INK).child(f.title)))
+      .child(div().w_full().px(3).truncate().text_center().text_size(text * 0.86).text_color(FADED)
+        .child([a.space_name, a.since != null ? span(now - a.since) : null].filter(Boolean).join(" · ")));
   }
 
   // The back wall: windows on the day or the night, a cork board, the time and a painting.
@@ -356,6 +458,25 @@ export default class AgentBoard extends View {
       .child(h_flex().items_end().gap(h * 0.06).children(LOUNGE.slice(0, 2).map(piece)))
       .child(piece(LOUNGE[2]))
       .child(h_flex().items_end().gap(h * 0.06).children(LOUNGE.slice(3).map(piece)));
+  }
+
+  // The lounge with the idle agents in it, `h` high in a floor `w` wide: they sit between the furniture at its two
+  // ends, which makes way (the right end first) when they need the room. `first`: the first one's place in key order.
+  nook(t, people, first, now, w, h) {
+    const piece = ([name, tall]) => prop(name, h * tall);
+    let ends = NOOK, fit = null;
+    for (const keep of [2, 1, 0]) {
+      ends = NOOK.slice(0, keep);
+      fit = restFit(people.length, w - 36 - 24 - h * ends.reduce((sum, end) => sum + wideOf(end), 0), h - 8, 46);
+      if (fit.shown === people.length && fit.size >= 84) break;
+    }
+    const hidden = people.length - fit.shown;
+    return h_flex().absolute().left(18).right(18).bottom(6).h(h).gap(12).items_end()
+      .when(ends.length > 0, (el) => el.child(h_flex().flex_none().items_end().gap(h * 0.06).children(ends[0].map(piece))))
+      .child(div().flex_1().min_w(0).h_full().flex().flex_row().flex_wrap().items_end().justify_center().gap(4)
+        .children(people.slice(0, fit.shown).map((a, i) => this.rester(t, a, first + i, now, fit.size)))
+        .when(hidden > 0, (el) => el.child(div().flex_none().px(8).pb(14).text_size(11).font_semibold().text_color(FADED).child(`還有 ${hidden} 個在休息`))))
+      .when(ends.length > 1, (el) => el.child(h_flex().flex_none().items_end().gap(h * 0.06).children(ends[1].map(piece))));
   }
 
   // The conversation with one agent: its latest instructions with what it answered, newest first, then its tasks
@@ -412,7 +533,7 @@ export default class AgentBoard extends View {
           .child(div().id("talk-go").px(10).h(26).rounded(6).bg(t.accent).text_color(t.background).font_semibold()
             .flex().items_center().cursor_pointer().tooltip("切到這個 agent 的終端機").child("前往 ⏎")
             .on_click((_e, cx) => { cx.stop_propagation(); this.go(a); }))
-          .child(div().text_size(10.5).text_color(t.dim).child("← → 換人 · Esc 返回"))))
+          .child(div().text_size(10.5).text_color(t.dim).child("← → 換人 · i 打字 · Esc 返回"))))
       .child(v_flex().id("talk-body").flex_1().min_h(0).gap(7).pr(6).overflow_y_scrollbar()
         .child(section(asks.length ? `你們最近談的（最新在上，最多 5 段）` : "對話"))
         .when(!asks.length, (el) => el.child(div().text_color(t.dim)
@@ -429,6 +550,16 @@ export default class AgentBoard extends View {
           .children(refs.slice(0, REFS_SHOWN).map((r) => this.ref(t, a, r)))
           .when(refs.length > REFS_SHOWN, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim)
             .child(`還有 ${refs.length - REFS_SHOWN} 個：${refs.slice(REFS_SHOWN).map((r) => `#${r.n}`).join(" ")}`)))))
+      // Answering from here: what you type goes to its terminal. Not while it waits at a dialog.
+      .child(a.status === "blocked"
+        ? div().flex_none().text_size(11.5).text_color(t.blocked).child("它正在等你回答終端機裡的問題或確認框，這裡送不進去：按「前往」處理。")
+        : h_flex().flex_none().gap(8).items_center()
+          .child(Input.new(this.input).flex_1().h(32).px(10).rounded(8).border_1().border_color(this.typing ? t.accent : t.border)
+            .bg(t.background).text_size(12.5).text_color(t.foreground))
+          .child(div().id("talk-send").flex_none().px(12).h(28).rounded(6).bg(t.raised).text_color(t.foreground).font_semibold()
+            .flex().items_center().cursor_pointer().hover((s) => s.bg(t.hover)).child(this.sending ? "送出中…" : "送出")
+            .on_click((_e, cx) => { cx.stop_propagation(); this.say(cx); })))
+      .when(Boolean(this.note), (el) => el.child(div().flex_none().text_size(11).text_color(this.note.ok ? t.done : t.blocked).child(this.note.text)))
       .child(h_flex().flex_none().flex_wrap().gap(4).items_center()
         .when(Boolean(cwd), (el) => el.child(div().min_w(0).max_w(320).truncate().text_size(10.5).text_color(t.dim).child(cwd)))
         .when(Boolean(pr), (el) => el.child(this.tag(t, `pr-${a.address}`, `#${pr}`, { icon: "pr", color: t.accent, tip: s.pr }).cursor_pointer()
@@ -441,8 +572,13 @@ export default class AgentBoard extends View {
   render(cx) {
     const t = theme();
     const now = Date.now();
-    const list = seats(agents());
-    this.looks = assign(this.looks, list.map((a) => a.address), CAST.length);
+    // Whoever has work or news sits at a desk; the idle are in the lounge. Keys and numbers go desks first.
+    const everyone = seats(agents());
+    const working = everyone.filter((a) => a.status !== "idle"), resting = everyone.filter((a) => a.status === "idle");
+    const list = [...working, ...resting];
+    // A room is a Space by its name: the same project's Spaces on several machines share one.
+    const spaces = [...new Set(everyone.map((a) => a.space_name ?? ""))];
+    this.looks = assign(this.looks, everyone.map((a) => a.address), CAST.length);
     if (!list.some((a) => a.address === this.sel)) this.sel = (list.find((a) => a.focused) ?? list[0])?.address ?? null;
     const open = this.talk ? list.find((a) => a.address === this.talk) ?? null : null;
     if (!open) this.talk = null;
@@ -451,13 +587,17 @@ export default class AgentBoard extends View {
     // The room is the dialog without its padding and header; its floor is what the wall leaves, less the gutter of
     // the scrollbar and a margin above the first row.
     const wallH = Math.max(90, Math.min(150, Math.round(height * 0.13)));
-    const floorW = width - 36, floorH = height - 66 - wallH - 8;
-    const { cols, scale } = layout(list.length, floorW, floorH);
-    const rowCount = Math.ceil(list.length / cols);
+    const floorW = width - 36, floorH = height - 66 - wallH - 12;
+    // People in the lounge get a third of the floor (all of it when nobody is at a desk); an empty lounge is only
+    // furniture, drawn in what the desks leave.
+    const nookH = !resting.length ? 0 : Math.round(working.length ? Math.max(150, Math.min(380, floorH * 0.32)) : Math.min(380, floorH - 20));
+    const deskH = floorH - (nookH ? nookH + 12 : 0);
+    const { cols, scale } = layout(working.length, floorW, deskH);
+    const rowCount = Math.ceil(working.length / cols);
     const rowsH = rowCount * seatHeight(scale) + Math.max(0, rowCount - 1) * SEAT_GAP;
-    const loungeH = loungeHeight(floorW, floorH - rowsH, LOUNGE_WIDE);
+    const loungeH = nookH ? 0 : loungeHeight(floorW, deskH - rowsH, LOUNGE_WIDE);
     // What neither the desks nor the lounge take spreads the rows apart, as aisles, and the seats of a row a little.
-    const aisle = Math.max(0, Math.floor((floorH - rowsH - (loungeH ? loungeH + 12 : 0)) / (rowCount + 1)));
+    const aisle = Math.max(0, Math.floor((deskH - rowsH - (loungeH ? loungeH + 12 : 0)) / (rowCount + 1)));
     const between = SEAT_GAP + Math.max(0, Math.min(SEAT_W * scale * 0.25, (floorW - cols * SEAT_W * scale - (cols - 1) * SEAT_GAP) / (cols + 1)));
     const n = { blocked: 0, done: 0, working: 0, idle: 0 };
     for (const a of list) if (a.status in n) n[a.status]++;
@@ -469,6 +609,7 @@ export default class AgentBoard extends View {
       .when(n.blocked > 0, (el) => el.child(count("n-blocked", `${n.blocked} 舉手等你`, t.blocked)))
       .when(n.done > 0, (el) => el.child(count("n-done", `${n.done} 完成`, t.done)))
       .when(n.working > 0, (el) => el.child(count("n-working", `${n.working} 工作中`, t.working)))
+      .when(n.idle > 0, (el) => el.child(count("n-idle", `${n.idle} 休息中`, t.dim)))
       .child(div().flex_1())
       .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child("點人或 Enter 看對話 · hjkl 移動 · 1-9 直接前往 · r 更新 · Esc 關閉"))
       .child(div().text_size(10.5).text_color(t.dim).child(this.at ? `更新 ${clock(this.at)}` : "讀取中…"))
@@ -477,20 +618,37 @@ export default class AgentBoard extends View {
         .on_click((_e, cx) => this.poll(cx))
         .child(svg(`${ICON}/refresh.svg`).size(13)));
 
+    // A row of desks, cut where the Space changes: each run of one Space's seats stands on that Space's patch of
+    // floor, and the Space's first seat carries its door plate.
     const rows = [];
-    for (let i = 0; i < list.length; i += cols) rows.push(list.slice(i, i + cols));
+    for (let i = 0; i < working.length; i += cols) {
+      const bands = [];
+      for (let j = i; j < Math.min(i + cols, working.length); j++) {
+        const a = working[j];
+        const name = a.space_name ?? "";
+        if (bands.at(-1)?.name !== name) bands.push({ name, plate: (working[j - 1]?.space_name ?? "") !== name || j === 0, seats: [] });
+        bands.at(-1).seats.push(this.seat(t, a, j, now, scale));
+      }
+      rows.push(bands);
+    }
     // Rows are as wide as a full one, so a short last row starts under the first seat.
-    const desks = v_flex().id("board-grid").absolute().inset_0().pt(8 + aisle).gap(SEAT_GAP + aisle).pr(6).items_center().overflow_y_scrollbar().track_scroll(this.scroll)
-      .children(rows.map((r, ri) => div().flex().flex_row().flex_none().gap(between).w(cols * SEAT_W * scale + (cols - 1) * between)
-        .children(r.map((a, ci) => this.seat(t, a, ri * cols + ci, now, scale)))));
+    const desks = v_flex().id("board-grid").absolute().left(0).right(0).top(0).bottom(nookH ? nookH + 12 : 0)
+      .pt(12 + aisle).gap(SEAT_GAP + aisle).pr(6).items_center().overflow_y_scrollbar().track_scroll(this.scroll)
+      .children(rows.map((bands) => div().flex().flex_row().flex_none().gap(between).w(cols * SEAT_W * scale + (cols - 1) * between)
+        .children(bands.map((b) => h_flex().relative().flex_none().gap(between).rounded(18).bg(ROOMS[spaces.indexOf(b.name) % ROOMS.length] + "1e")
+          .children(b.seats)
+          .when(b.plate && Boolean(b.name), (el) => el.child(div().absolute().left(12).top(-9).h(18).px(8).rounded(5).bg(WOOD)
+            .border_1().border_color(INK + "66").flex().items_center().text_size(10.5).font_semibold().text_color(SHEET).child(b.name)))))));
     const room = v_flex().flex_1().min_h(0).rounded(10).overflow_hidden().bg(PAPER).border_1().border_color(t.border)
       .child(this.wall(wallH, floorW, now))
       .child(div().relative().flex_1().min_h(0)
         .when(loungeH > 0, (el) => el.child(this.lounge(loungeH)))
-        .child(list.length ? desks : div().p(16).text_color(FADED).child("還沒有 agent 回報狀態。")));
+        .when(nookH > 0, (el) => el.child(this.nook(t, resting, working.length, now, floorW, nookH)))
+        .when(working.length > 0, (el) => el.child(desks))
+        .when(!list.length, (el) => el.child(div().p(16).text_color(FADED).child("還沒有 agent 回報狀態。"))));
 
     return v_flex().id("agent-board").relative().track_focus(this.handle)
-      .on_key_down((e, cx) => this.key(e, cx, list, cols))
+      .on_key_down((e, cx) => this.key(e, cx, list, cols, working.length))
       .on_size_change((size, cx) => {
         if (size.width === this.width && size.height === this.height) return;
         this.width = size.width;
@@ -502,7 +660,7 @@ export default class AgentBoard extends View {
       .child(room)
       .when(Boolean(open), (el) => el.child(div().id("talk-scrim").absolute().inset_0().rounded(10).bg("#000000a0")
         .flex().items_center().justify_center()
-        .on_click((_e, cx) => { this.talk = null; cx.notify(); })
+        .on_click((_e, cx) => this.turnTo(null, cx))
         .child(this.conversation(t, open, now, width, height))));
   }
 }

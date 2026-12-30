@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { FRESH_MS, SETTLED_MS, assign, clean, layout, lead, loungeHeight, move, paras, parseRefs, prune, refView, refsQuery, seats, slugOf, span, wanted } from "../mods/agent-board/logic.js";
+import { FRESH_MS, SETTLED_MS, assign, clean, layout, lead, loungeHeight, move, paras, parseRefs, prune, refView, refsQuery, restFit, seats, slugOf, span, step, toolChip, wanted } from "../mods/agent-board/logic.js";
 
 test("seats: by Space, then by terminal number; a state change moves nobody", () => {
   const list = [
@@ -36,6 +36,7 @@ test("paras: plain lines without blanks or Markdown marks, cut with an ellipsis"
   expect(paras("## 結果\n\n- **已合併** `main`\n\n  下一段")).toEqual(["結果", "- 已合併 main", "下一段"]);
   expect(paras("a\nb\nc\nd", 2)).toEqual(["a", "b", "…"]);
   expect(paras("| 項目 | 現況 |\n|---|:--|\n| WAF 規則 | 沒有 |\n- 不是表格 | 的一行\n| 12-20 | 被截斷的…")).toEqual(["項目 · 現況", "WAF 規則 · 沒有", "- 不是表格 | 的一行", "12-20 · 被截斷的…"]);
+  expect(paras('PR [#78](https://github.com/o/r/pull/78) 已更新\n<img src="/tmp/a.png" alt="畫面" width="100%">\n完成')).toEqual(["PR #78 已更新", "完成"]);
   expect(paras(null)).toEqual([]);
 });
 
@@ -48,9 +49,9 @@ describe("layout", () => {
   });
   test("the room's height limits the size; of equal sizes the rows without empty places win", () => {
     // 3, 4 or 5 columns all make two rows of the same height: 3 + 3 rather than 5 + 1.
-    const { cols, scale } = layout(6, 1200, 560);
+    const { cols, scale } = layout(6, 1200, 620);
     expect(cols).toBe(3);
-    expect(scale).toBeCloseTo((560 - 10) / (2 * 246));
+    expect(scale).toBeCloseTo((620 - 10) / (2 * 266));
   });
   test("too many for the room: full-size seats, as many columns as fit, and the floor scrolls", () => {
     expect(layout(40, 800, 500)).toEqual({ cols: 4, scale: 1 });
@@ -64,6 +65,54 @@ test("loungeHeight: the spare height below the desks, capped, narrower rooms get
   expect(loungeHeight(700, 700, 5)).toBe(140);
   expect(loungeHeight(2300, 100, 5)).toBe(0);
   expect(loungeHeight(400, 700, 5)).toBe(0);
+});
+
+describe("restFit", () => {
+  test("a few people are drawn as large as the lounge allows, in one row", () => {
+    expect(restFit(3, 900, 300)).toEqual({ size: 250, perRow: 3, shown: 3 });
+  });
+  test("more people take a second row when that draws them larger", () => {
+    expect(restFit(3, 300, 300)).toEqual({ size: 116, perRow: 2, shown: 3 });
+    // One row of 8 would be 62 wide each; two rows of 4 are limited by the height instead.
+    expect(restFit(8, 600, 300)).toEqual({ size: 116, perRow: 4, shown: 8 });
+  });
+  test("too many for the lounge: the smallest size, and only those that fit", () => {
+    expect(restFit(40, 400, 120)).toEqual({ size: 64, perRow: 5, shown: 5 });
+    expect(restFit(0, 400, 120)).toEqual({ size: 0, perRow: 0, shown: 0 });
+  });
+});
+
+test("toolChip: the tool and what it works on, a path as its file name", () => {
+  expect(toolChip("edit", "/code/x/src/main.js")).toBe("edit main.js");
+  expect(toolChip("read", "local://7.log:1-175")).toBe("read 7.log:1-175");
+  expect(toolChip("bash", "cd app && bun test tests/agent-board.test.js")).toBe("bash cd app && bun test tests…");
+  expect(toolChip("todo", "")).toBe("todo");
+  expect(toolChip(null, "x")).toBeNull();
+});
+
+describe("step", () => {
+  // 5 desks in 2 columns: rows [0 1] [2 3] [4]; then 3 people in the lounge: 5 6 7.
+  test("moves among the desks as in a grid", () => {
+    expect(step(0, "right", 2, 5, 3)).toBe(1);
+    expect(step(0, "down", 2, 5, 3)).toBe(2);
+    expect(step(3, "down", 2, 5, 3)).toBe(4);
+  });
+  test("down from the last row of desks goes to the lounge, up from it to the last desk", () => {
+    expect(step(4, "down", 2, 5, 3)).toBe(5);
+    expect(step(6, "up", 2, 5, 3)).toBe(4);
+  });
+  test("walks along the lounge and stops at its ends", () => {
+    expect(step(5, "right", 2, 5, 3)).toBe(6);
+    expect(step(7, "right", 2, 5, 3)).toBe(7);
+    expect(step(5, "left", 2, 5, 3)).toBe(5);
+    expect(step(6, "down", 2, 5, 3)).toBe(6);
+  });
+  test("everybody in the lounge, nobody at all, and no lounge", () => {
+    expect(step(0, "up", 3, 0, 2)).toBe(0);
+    expect(step(0, "right", 3, 0, 2)).toBe(1);
+    expect(step(0, "down", 3, 0, 0)).toBe(-1);
+    expect(step(4, "down", 2, 5, 0)).toBe(4);
+  });
 });
 
 describe("move", () => {

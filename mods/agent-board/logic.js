@@ -34,7 +34,7 @@ export function assign(prev, addresses, count) {
   return out;
 }
 
-export const SEAT_W = 176, SEAT_H = 246, SEAT_GAP = 10; // a seat at scale 1
+export const SEAT_W = 176, SEAT_H = 266, SEAT_GAP = 10; // a seat at scale 1
 const SEAT_MAX = 3.2;
 
 /** How `n` seats fill a floor of `w` × `h`: {cols, scale}, the arrangement that draws them largest (up to 3.2×); of
@@ -59,6 +59,50 @@ export function loungeHeight(w, spare, wide) {
   return h >= 90 ? h : 0;
 }
 
+/** How `n` people off duty fit in a lounge space `w` × `h`: {size, perRow, shown}. Each is a picture `size` square
+ *  with `label` of text under it, in a place 1.2 sizes wide. The largest size up to 250 that shows everyone in at
+ *  most three rows; when even 64 doesn't, as many as fit at 64. */
+export function restFit(n, w, h, label = 34) {
+  if (n <= 0 || w <= 0) return { size: 0, perRow: 0, shown: 0 };
+  let size = 0, perRow = 0;
+  for (let rows = 1; rows <= 3; rows++) {
+    const cols = Math.ceil(n / rows);
+    const fits = Math.floor(Math.min(250, h / rows - label, w / cols / 1.2));
+    if (fits > size) { size = fits; perRow = cols; }
+  }
+  if (size >= 64) return { size, perRow, shown: n };
+  const rows = Math.max(1, Math.floor(h / (64 + label)));
+  perRow = Math.max(1, Math.floor(w / (64 * 1.2)));
+  return { size: 64, perRow, shown: Math.min(n, rows * perRow) };
+}
+
+/** The short tag for the tool an agent is using: its name and what it works on, a path as its file name. null
+ *  without a tool. */
+export function toolChip(tool, what, max = 30) {
+  if (!tool) return null;
+  const w = oneLine(what);
+  if (!w) return tool;
+  const text = `${tool} ${/^\S*\/\S*$/.test(w) ? w.split("/").pop() || w : w}`;
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** The place a direction key moves to among `desks` seats in `cols` columns followed by `rest` people in the
+ *  lounge below them, counted on after the desks. Down from the last row of desks goes to the lounge and up from
+ *  the lounge to the last desk; in the lounge left and right walk along it. -1 when there is nobody. */
+export function step(index, dir, cols, desks, rest) {
+  const count = desks + rest;
+  if (count <= 0) return -1;
+  const i = Math.min(Math.max(index, 0), count - 1);
+  if (i < desks) {
+    const lastRow = Math.floor(i / cols) === Math.floor((desks - 1) / cols);
+    return dir === "down" && lastRow && rest > 0 ? desks : move(i, dir, cols, desks);
+  }
+  if (dir === "up") return desks > 0 ? desks - 1 : i;
+  if (dir === "left") return Math.max(desks, i - 1);
+  if (dir === "right") return Math.min(count - 1, i + 1);
+  return i;
+}
+
 /** The seat a direction key moves to in a grid of `cols` columns. It stays put at an edge; going down from above a
  *  short last row lands on the last seat. -1 when there are no seats. */
 export function move(index, dir, cols, count) {
@@ -79,12 +123,12 @@ export const oneLine = (s) => (s ?? "").replace(/\s+/g, " ").trim();
 export const lead = (s) => oneLine(((s ?? "").split(/\n\s*\n/).find((p) => p.trim()) ?? "")
   .replace(/\*\*|__|`/g, "").replace(/^\s*(#+|[-*]|\d+\.)\s+/gm, ""));
 
-/** A message as plain lines for a chat bubble: no blank lines or Markdown marks, a table row as "a · b · c" without
- *  its rule line, at most `max` lines and then "…". */
+/** A message as plain lines for a chat bubble: no blank lines, Markdown marks or embedded pictures, a link as its
+ *  text, a table row as "a · b · c" without its rule line, at most `max` lines and then "…". */
 export function paras(s, max = 12) {
   const all = (s ?? "").split("\n")
-    .filter((l) => !/^\s*\|?[\s:|-]*-[\s:|-]*\|[\s:|-]*$/.test(l))
-    .map((l) => l.replace(/\*\*|__|`/g, "").replace(/^\s*#+\s+/, "").trim())
+    .filter((l) => !/^\s*\|?[\s:|-]*-[\s:|-]*\|[\s:|-]*$/.test(l) && !/^\s*<(img|iframe)\b/.test(l))
+    .map((l) => l.replace(/\*\*|__|`/g, "").replace(/\[([^\]]+)\]\(https?:[^)\s]+\)/g, "$1").replace(/^\s*#+\s+/, "").trim())
     .map((l) => (l.startsWith("|") ? l.split("|").map((c) => c.trim()).filter(Boolean).join(" · ") : l))
     .filter(Boolean);
   return all.length > max ? [...all.slice(0, max), "…"] : all;

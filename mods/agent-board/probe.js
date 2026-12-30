@@ -85,6 +85,10 @@ def said($ts): if (.prompt // "") == "" then . else
   | reduce ([.prompt | match("(?<![A-Za-z0-9_&/#])#([0-9]{1,7})(?![A-Za-z0-9_])"; "g") | .captures[0].string] | .[]) as $n (.; ref($n; null; "ask"; null; $ts))
   | (.prompt | clip(240)) as $t
   | if (.asks // [])[-1].text == $t then . else .asks = ((.asks // []) + [{text: $t, at: $ts}])[-5:] end end;
+# What a tool call works on: the file (an edit names it in its patch), else the command, pattern, query or URL.
+def aim($a): ($a.path // $a.file_path // $a.notebook_path
+    // (($a.input // "") | tostring | [match("(?m)^(?:@@:open ([^\\n]+)|\\[([^\\]\\n#]+)#)").captures[] | .string | select(. != null)] | first)
+    // $a.command // $a.pattern // $a.query // $a.url // "") | tostring | clip(120);
 # The agent's latest text, also kept as the answer to the instruction it follows.
 def answer($t): .reply = ($t | clip(1500)) | if ((.asks // []) | length) > 0 then .asks[-1].reply = ($t | clip(700)) else . end;
 
@@ -109,6 +113,7 @@ def omp($e):
         | (($m.content | txt) as $t | if $t != "" then answer($t) else . end)
         | reduce ($m.content // [] | if type == "array" then .[] else empty end | select(.type == "toolCall")) as $c (.;
             ($c.arguments // {}) as $a
+            | .target = {tool: $c.name, what: aim($a)}
             | if $c.name == "write" then touched($a.path)
               elif $c.name == "edit" then touched($a.path)
                 | reduce (($a.input // "") | tostring | [match("(?m)^\\[([^\\]\\n#]+)#[0-9A-Za-z]{4}\\]"; "g").captures[0].string] | .[]) as $f (.; touched($f))
@@ -160,6 +165,7 @@ def claude($e):
           elif $c.type == "tool_use" then ($c.input // {}) as $in
             | .doing = {tool: $c.name, at: $e.timestamp,
                 intent: ($in | (.description // .file_path // .pattern // .command // .prompt // .url // "") | tostring | clip(160))}
+            | .target = {tool: $c.name, what: aim($in)}
             | (if ($c.name | test("^(Edit|Write|MultiEdit|NotebookEdit)$")) then touched($in.file_path // $in.notebook_path) else . end)
             | (if $c.name == "Bash" then ghcmd($in.command; $c.id; $e.timestamp) else . end)
             | (if ($c.name | test("(^|__)(TodoWrite|update_plan)$")) then .plan = plan($in.todos // $in.items) else . end)
@@ -215,6 +221,7 @@ def codex($e): $e.payload as $p
         elif $i.type == "AgentMessage" then (($i.content | txt) as $t | if $t != "" then answer($t) else . end)
         elif $i.type == "CommandExecution" then ($i.aggregated_output // "" | tostring) as $out
           | .doing = {tool: "shell", intent: ($i.command | tostring | clip(160)), at: $e.timestamp}
+          | .target = {tool: "shell", what: ($i.command | tostring | clip(120))}
           | toolres(($i.exit_code // 0) != 0; "shell"; $out)
           | ghcmd($i.command; "run"; $e.timestamp) | ghout("run"; $out; $e.timestamp)
           | (if ($i.command | tostring | test("gh pr create")) then (prurl($out) as $u | if $u then .pr = $u else . end) else . end)
@@ -255,11 +262,12 @@ export const JQ_BRIEF = FIN + String.raw`
 inputs | {a} + (if .fail then {fail} else (.x.s | fin
   | {last, ctx, window, error, errStreak, toolError, pr, cost, unpriced, plan: (.plan | if . then {total, done, current} else null end)}) end)`;
 
-// The same input → what the board shows per agent: what it was asked, what it is doing, and the issues and PRs
-// it worked with (the 30 most recent). `repo`: the repo the session named most.
+// The same input → what the board shows per agent: what it was asked, what it is doing (`target`: the tool it last
+// called and what on), its live sub-agents (`helpers`), and the issues and PRs it worked with (the 30 most recent).
+// `repo`: the repo the session named most.
 export const JQ_BOARD = FIN + String.raw`
-inputs | {a} + (if .fail then {fail} else (.x.s | fin
-  | {title, cwd, last, prompt: ((.prompt // "") | .[:400]), promptAt, reply: ((.reply // "") | .[:400]), doing, asks,
+inputs | {a, helpers: (.live // [])} + (if .fail then {fail} else (.x.s | fin
+  | {title, cwd, last, prompt: ((.prompt // "") | .[:400]), promptAt, reply: ((.reply // "") | .[:400]), doing, target, asks,
      plan: (.plan | if . then {total, done, current, phases} else null end), pr,
      refs: ((.refs // {}) | [.[]] | sort_by(.at // "") | reverse | .[:30]),
      repo: ((.repos // {}) | to_entries | sort_by(.value) | last | .key),
@@ -368,7 +376,8 @@ done | while IFS= read -r st; do cat "$st"; done \
       --argjson metas "$metas" --argjson models "$models" "$final"`;
 
 // sh -c SUMMARY sh <"address kind pid" per line> <JQ_STEP> <JQ_BRIEF> <MODELS JSON>
-// Every listed agent on one machine, main sessions only, in one run: one JSON line per agent.
+// Every listed agent on one machine, main sessions only, in one run: one JSON line per agent. `live` names the
+// other session files the agent holds open: its sub-agents at work (omp and Codex; Claude Code holds none open).
 export const SUMMARY = FIND_JQ + String.raw`
 list=$1; step=$2; brief=$3; models=$4
 [ -n "$models" ] || models='{}'
@@ -379,7 +388,10 @@ printf '%s\n' "$list" | while read -r addr kind pid; do
   if ! locate "$kind" "$pid"; then printf '{"a":"%s","fail":"unsupported"}\n' "$addr"; continue; fi
   [ -z "$main" ] && { printf '{"a":"%s","fail":"nosession"}\n' "$addr"; continue; }
   st=$(fold "$main" true)
-  if [ -n "$st" ]; then printf '{"a":"%s","x":' "$addr"; cat "$st"; printf '}\n'
+  live='[]'
+  others=$(printf '%s\n' "$open" | grep -v '^$' | grep -vxF -e "$main" | sed 's|.*/||; s|\.jsonl$||')
+  [ -n "$others" ] && live=$(printf '%s\n' "$others" | "$JQ" -R -s -c 'split("\n") | map(select(. != ""))')
+  if [ -n "$st" ]; then printf '{"a":"%s","live":%s,"x":' "$addr" "$live"; cat "$st"; printf '}\n'
   else printf '{"a":"%s","fail":"empty"}\n' "$addr"; fi
 done | "$JQ" -c -n --argjson models "$models" "$brief"`;
 
