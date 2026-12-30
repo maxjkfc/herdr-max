@@ -54,6 +54,7 @@ function formatLabel(action) {
     "mod.open:worktree-plus": "New git worktree",
     "worktree-issue": "Bind / switch Issue",
     "agent-urgent": "Jump to the agent that needs you",
+    "mod.open:agent-board": "Agent board (who is doing what)",
     "mod.open:status-quota": "Quota details",
     "new-menu": "New agent / tab menu",
     "files": "Toggle Files panel",

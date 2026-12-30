@@ -50,11 +50,47 @@ def plan($items): ($items // []) | if type == "array" and length > 0 then
      current: ($l | map(select(.status == "in_progress")) | first | (.content // .activeForm // null)),
      items: ($l[:40] | map({text: ((.content // .activeForm // "") | tostring | clip(160)), status}))}
   else null end;
+# omp groups its tasks in phases: each phase's name and progress too.
+def phased($ph): plan([$ph[]?.tasks[]?]) as $p | if $p == null then null else
+  $p + {phases: [$ph[]? | (.tasks // [] | map(select(.status != "abandoned" and .status != "dropped"))) as $l | select(($l | length) > 0)
+    | {name: ((.name // "") | tostring | clip(60)), total: ($l | length), done: ($l | map(select(.status == "completed")) | length)}]} end;
 def toolres($err; $tool; $text): if $err
   then .toolErrors += 1 | .errStreak += 1 | .toolError = {tool: $tool, text: ($text | tostring | clip(300))}
   else .errStreak = 0 end;
 def touched($p): if ($p | type) == "string" and $p != "" and ($p | test("://") | not) then .touched[$p] = true else . end;
 def prurl($t): [($t // "") | tostring | match("https://github\\.com/[^\\s\"'<>)]+/pull/[0-9]+"; "g").string] | last;
+
+# The GitHub issues and PRs a session worked with, by number: "gh issue|pr <verb> <n>" in a command, the URLs a
+# "gh ... create" printed, and the numbers and URLs the person named. act: the last verb that changed its state.
+# repos counts the repos named (a URL, -R), so a bare number can be read as the one the session mostly works in.
+def ref($n; $kind; $verb; $repo; $ts):
+  .refs[$n] |= ((. // {n: ($n | tonumber)})
+    | (if $kind == "pr" or (.kind == null and $kind != null) then .kind = $kind else . end)
+    | (if $repo != null then .repo = $repo else . end)
+    | (if ($verb | test("^(create|close|merge|reopen|ready)$")) then .act = $verb else . end)
+    | .at = $ts);
+def ghurls($text; $verb; $ts):
+  reduce ([($text // "") | tostring | match("https://github\\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(issues|pull)/([0-9]{1,7})"; "g") | .captures | map(.string)] | .[]) as $m (.;
+    .repos[$m[0]] += 1 | ref($m[2]; (if $m[1] == "pull" then "pr" else "issue" end); $verb; $m[0]; $ts));
+def ghcmd($cmd; $id; $ts): (($cmd // "") | tostring) as $c
+  | if ($c | test("\\bgh\\s") | not) then . else
+      reduce ([$c | match("\\bgh\\s+(issue|pr)\\s+([a-z-]+)\\s+#?([0-9]{1,7})(?![A-Za-z0-9_])"; "g") | .captures | map(.string)] | .[]) as $m (.; ref($m[2]; $m[0]; $m[1]; null; $ts))
+      | reduce ([$c | match("(?:-R|--repo)[ =]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)"; "g") | .captures[0].string] | .[]) as $r (.; .repos[$r] += 1)
+      | (if $id != null and ($c | test("\\bgh\\s+(issue|pr)\\s+create\\b")) then .ghNew[$id] = true else . end) end;
+def ghout($id; $text; $ts): if $id != null and (.ghNew // {})[$id] then del(.ghNew[$id]) | ghurls($text; "create"; $ts) else . end;
+# The person's latest instruction: the refs it names, and the last five instructions kept in order.
+# A number may touch CJK text ("看#12跟"), so its edges are ASCII word characters only.
+def said($ts): if (.prompt // "") == "" then . else
+  ghurls(.prompt; "ask"; $ts)
+  | reduce ([.prompt | match("(?<![A-Za-z0-9_&/#])#([0-9]{1,7})(?![A-Za-z0-9_])"; "g") | .captures[0].string] | .[]) as $n (.; ref($n; null; "ask"; null; $ts))
+  | (.prompt | clip(240)) as $t
+  | if (.asks // [])[-1].text == $t then . else .asks = ((.asks // []) + [{text: $t, at: $ts}])[-5:] end end;
+# What a tool call works on: the file (an edit names it in its patch), else the command, pattern, query or URL.
+def aim($a): ($a.path // $a.file_path // $a.notebook_path
+    // (($a.input // "") | tostring | [match("(?m)^(?:@@:open ([^\\n]+)|\\[([^\\]\\n#]+)#)").captures[] | .string | select(. != null)] | first)
+    // $a.command // $a.pattern // $a.query // $a.url // "") | tostring | clip(120);
+# The agent's latest text, also kept as the answer to the instruction it follows.
+def answer($t): .reply = ($t | clip(1500)) | if ((.asks // []) | length) > 0 then .asks[-1].reply = ($t | clip(700)) else . end;
 
 # omp writes its own usage and cost on every reply and side call (titles, auto-thinking).
 def use($u): if $u == null then . else
@@ -74,19 +110,25 @@ def omp($e):
         | .model = (($m.provider // "") + "/" + ($m.model // ""))
         | .ctx = (($m.usage.input // 0) + ($m.usage.cacheRead // 0) + ($m.usage.cacheWrite // 0) + ($m.usage.output // 0))
         | .error = (if $m.errorMessage then ($m.errorMessage | tostring | clip(300)) else null end)
-        | (($m.content | txt) as $t | if $t != "" then .reply = ($t | clip(1500)) else . end)
+        | (($m.content | txt) as $t | if $t != "" then answer($t) else . end)
         | reduce ($m.content // [] | if type == "array" then .[] else empty end | select(.type == "toolCall")) as $c (.;
             ($c.arguments // {}) as $a
+            | .target = {tool: $c.name, what: aim($a)}
             | if $c.name == "write" then touched($a.path)
               elif $c.name == "edit" then touched($a.path)
                 | reduce (($a.input // "") | tostring | [match("(?m)^\\[([^\\]\\n#]+)#[0-9A-Za-z]{4}\\]"; "g").captures[0].string] | .[]) as $f (.; touched($f))
-              elif $c.name == "bash" and (($a.command // "") | tostring | test("gh pr create")) then .prPending = true
+              elif $c.name == "bash" then ghcmd($a.command; $c.id; .last)
+                | (if (($a.command // "") | tostring | test("gh pr create")) then .prPending = true else . end)
+              elif $c.name == "read" then
+                (($a.path // "") | tostring | [match("^(issue|pr)://(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/)?([0-9]{1,7})") | .captures | map(.string)] | first) as $r
+                | if $r then ref($r[2]; $r[0]; "view"; $r[1]; .last) else . end
               else . end)
-      elif $m.role == "user" then .prompts += 1 | .prompt = (($m.content | txt) | clip(1500)) | .promptAt = $e.timestamp
+      elif $m.role == "user" then .prompts += 1 | .prompt = (($m.content | txt) | clip(1500)) | .promptAt = $e.timestamp | said($e.timestamp)
       elif $m.role == "toolResult" then ($m.content | txt) as $t
         | toolres($m.isError == true; $m.toolName; $t)
         | (if .prPending and $m.toolName == "bash" then (prurl($t) as $u | if $u then .pr = $u else . end) | .prPending = false else . end)
-        | (if $m.toolName == "todo" and $m.details.phases then .plan = plan([$m.details.phases[]?.tasks[]?]) else . end)
+        | ghout($m.toolCallId; $t; .last)
+        | (if $m.toolName == "todo" and $m.details.phases then .plan = phased($m.details.phases) else . end)
       else . end
   elif $e.type == "model_usage" then use($e.usage) | .aux += ($e.usage.cost.total // 0)
     | ($e.usage // {}) as $u
@@ -96,7 +138,7 @@ def omp($e):
   elif $e.type == "custom" and $e.customType == "tool_execution_start" then
     ($e.data // {}) as $d | .doing = {tool: $d.toolName, intent: $d.intent, at: ($d.startedAt // $e.timestamp)}
   elif $e.type == "custom" and $e.customType == "todo_hud_state" then
-    .plan = plan([($e.data.fingerprint // "[]" | fromjson? // []) | .[]?.tasks[]?])
+    .plan = phased($e.data.fingerprint // "[]" | fromjson? // [])
   elif $e.type == "custom" and $e.customType == "session_exit" then .exit = ($e.data // {})
   else . end;
 
@@ -119,22 +161,25 @@ def claude($e):
               (if $models[$m.model // ""].cost == null then null else (.cost // 0) - ($c0 // 0) end); false; .last)
         end)
       | reduce ($m.content // [] | if type == "array" then .[] else empty end) as $c (.;
-          if $c.type == "text" and ($c.text // "") != "" then .reply = ($c.text | clip(1500))
+          if $c.type == "text" and ($c.text // "") != "" then answer($c.text)
           elif $c.type == "tool_use" then ($c.input // {}) as $in
             | .doing = {tool: $c.name, at: $e.timestamp,
                 intent: ($in | (.description // .file_path // .pattern // .command // .prompt // .url // "") | tostring | clip(160))}
+            | .target = {tool: $c.name, what: aim($in)}
             | (if ($c.name | test("^(Edit|Write|MultiEdit|NotebookEdit)$")) then touched($in.file_path // $in.notebook_path) else . end)
+            | (if $c.name == "Bash" then ghcmd($in.command; $c.id; $e.timestamp) else . end)
             | (if ($c.name | test("(^|__)(TodoWrite|update_plan)$")) then .plan = plan($in.todos // $in.items) else . end)
           else . end)
     elif $e.type == "assistant" and $e.isApiErrorMessage then .error = (($e.message.content | txt) | clip(300))
     elif $e.type == "user" and $e.isCompactSummary then .compaction.summary = (($e.message.content | txt) | clip(4000))
     elif $e.type == "user" and ($e.message.content | type) == "array" and any($e.message.content[]; .type? == "tool_result") then
-      reduce ($e.message.content[] | select(.type? == "tool_result")) as $r (.; toolres($r.is_error == true; null; $r.content | txt))
+      reduce ($e.message.content[] | select(.type? == "tool_result")) as $r (.; toolres($r.is_error == true; null; $r.content | txt)
+        | ghout($r.tool_use_id; ($r.content | txt); $e.timestamp))
     elif $e.type == "user" and $e.parentUuid == null and .task == null then .task = (($e.message.content | txt) | clip(1500))
     elif $e.type == "custom-title" then .title = $e.customTitle | .titled = true
     elif $e.type == "agent-name" and (.titled | not) then .title = $e.agentName
     elif $e.type == "ai-title" and (.titled | not) then .title = $e.aiTitle
-    elif $e.type == "last-prompt" and ($e.lastPrompt // "") != "" then .prompt = ($e.lastPrompt | clip(1500))
+    elif $e.type == "last-prompt" and ($e.lastPrompt // "") != "" then .prompt = ($e.lastPrompt | clip(1500)) | said(.last)
     elif $e.type == "cost-state" then .selfCost = $e.totalCostUSD | .selfCostAt = .last
       | .lines = {added: ($e.totalLinesAdded // 0), removed: ($e.totalLinesRemoved // 0)}
     elif $e.type == "pr-link" and $e.prUrl then .pr = $e.prUrl
@@ -170,13 +215,15 @@ def codex($e): $e.payload as $p
       | (if $p.rate_limits then .limits = ($p.rate_limits | {primary, secondary}) else . end)
     elif $e.type == "event_msg" and $p.type == "task_started" then .busy = true | .prompts += 1
     elif $e.type == "event_msg" and $p.type == "task_complete" then .busy = false
-      | (if ($p.last_agent_message // "") != "" then .reply = ($p.last_agent_message | clip(1500)) else . end)
+      | (if ($p.last_agent_message // "") != "" then answer($p.last_agent_message) else . end)
     elif $e.type == "event_msg" and $p.type == "item_completed" then ($p.item // {}) as $i
-      | if $i.type == "UserMessage" then (($i.content | txt) as $t | .prompt = ($t | clip(1500)) | .promptAt = $e.timestamp | (if .task == null then .task = ($t | clip(1500)) else . end))
-        elif $i.type == "AgentMessage" then (($i.content | txt) as $t | if $t != "" then .reply = ($t | clip(1500)) else . end)
+      | if $i.type == "UserMessage" then (($i.content | txt) as $t | .prompt = ($t | clip(1500)) | .promptAt = $e.timestamp | said($e.timestamp) | (if .task == null then .task = ($t | clip(1500)) else . end))
+        elif $i.type == "AgentMessage" then (($i.content | txt) as $t | if $t != "" then answer($t) else . end)
         elif $i.type == "CommandExecution" then ($i.aggregated_output // "" | tostring) as $out
           | .doing = {tool: "shell", intent: ($i.command | tostring | clip(160)), at: $e.timestamp}
+          | .target = {tool: "shell", what: ($i.command | tostring | clip(120))}
           | toolres(($i.exit_code // 0) != 0; "shell"; $out)
+          | ghcmd($i.command; "run"; $e.timestamp) | ghout("run"; $out; $e.timestamp)
           | (if ($i.command | tostring | test("gh pr create")) then (prurl($out) as $u | if $u then .pr = $u else . end) else . end)
         else . end
     elif $e.type == "response_item" and ($p.type == "function_call" or $p.type == "custom_tool_call") then
@@ -190,11 +237,14 @@ reduce (inputs | fromjson? | select(type == "object")) as $e ($prev[0].s // {};
   if $kind == "claude" and $isMain and $e.isSidechain == true then . else step($e) end)
 # A Claude reply's repeated blocks sit together: its latest ids are enough to count each reply once.
 | (if .seen then .seen |= (to_entries[-200:] | from_entries) else . end)
+# The most recent refs and the most named repos are enough: a long session must not grow its state without end.
+| (if .refs then .refs |= (to_entries | sort_by(.value.at // "") | .[-40:] | from_entries) else . end)
+| (if .repos then .repos |= (to_entries | sort_by(.value) | .[-5:] | from_entries) else . end)
 | {off: $off, f: $f, s: .}`;
 
 // A saved state as shown: bookkeeping dropped, the context window from omp's table when the log has none.
 const FIN = String.raw`
-def fin: del(.seen, .titled, .prPending)
+def fin: del(.seen, .titled, .prPending, .ghNew)
   | .touched = ((.touched // {}) | keys)
   | (if .window == null then .window = $models[(.model // "") | split("/") | (last // "") | sub(":.*$"; "")].window else . end);
 `;
@@ -211,6 +261,17 @@ reduce inputs as $x ({}; .[$x.f] = ($x.s | fin))
 export const JQ_BRIEF = FIN + String.raw`
 inputs | {a} + (if .fail then {fail} else (.x.s | fin
   | {last, ctx, window, error, errStreak, toolError, pr, cost, unpriced, plan: (.plan | if . then {total, done, current} else null end)}) end)`;
+
+// The same input → what the board shows per agent: what it was asked, what it is doing (`target`: the tool it last
+// called and what on), its live sub-agents (`helpers`), and the issues and PRs it worked with (the 30 most recent).
+// `repo`: the repo the session named most.
+export const JQ_BOARD = FIN + String.raw`
+inputs | {a, helpers: (.live // [])} + (if .fail then {fail} else (.x.s | fin
+  | {title, cwd, last, prompt: ((.prompt // "") | .[:400]), promptAt, reply: ((.reply // "") | .[:400]), doing, target, asks,
+     plan: (.plan | if . then {total, done, current, phases} else null end), pr,
+     refs: ((.refs // {}) | [.[]] | sort_by(.at // "") | reverse | .[:30]),
+     repo: ((.repos // {}) | to_entries | sort_by(.value) | last | .key),
+     ctx, window, cost, unpriced, error, errStreak, toolError}) end)`;
 
 // locate <kind> <pid> [subs]: sets main (the session file) and filter (the lines worth reading); with "subs",
 // also subs, open, title and metas. Returns 1 for an unsupported kind. Needs $ptab (ps -A -o pid= -o ppid=).
@@ -315,7 +376,8 @@ done | while IFS= read -r st; do cat "$st"; done \
       --argjson metas "$metas" --argjson models "$models" "$final"`;
 
 // sh -c SUMMARY sh <"address kind pid" per line> <JQ_STEP> <JQ_BRIEF> <MODELS JSON>
-// Every listed agent on one machine, main sessions only, in one run: one JSON line per agent.
+// Every listed agent on one machine, main sessions only, in one run: one JSON line per agent. `live` names the
+// other session files the agent holds open: its sub-agents at work (omp and Codex; Claude Code holds none open).
 export const SUMMARY = FIND_JQ + String.raw`
 list=$1; step=$2; brief=$3; models=$4
 [ -n "$models" ] || models='{}'
@@ -326,7 +388,10 @@ printf '%s\n' "$list" | while read -r addr kind pid; do
   if ! locate "$kind" "$pid"; then printf '{"a":"%s","fail":"unsupported"}\n' "$addr"; continue; fi
   [ -z "$main" ] && { printf '{"a":"%s","fail":"nosession"}\n' "$addr"; continue; }
   st=$(fold "$main" true)
-  if [ -n "$st" ]; then printf '{"a":"%s","x":' "$addr"; cat "$st"; printf '}\n'
+  live='[]'
+  others=$(printf '%s\n' "$open" | grep -v '^$' | grep -vxF -e "$main" | sed 's|.*/||; s|\.jsonl$||')
+  [ -n "$others" ] && live=$(printf '%s\n' "$others" | "$JQ" -R -s -c 'split("\n") | map(select(. != ""))')
+  if [ -n "$st" ]; then printf '{"a":"%s","live":%s,"x":' "$addr" "$live"; cat "$st"; printf '}\n'
   else printf '{"a":"%s","fail":"empty"}\n' "$addr"; fi
 done | "$JQ" -c -n --argjson models "$models" "$brief"`;
 

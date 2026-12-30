@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Agent Board",
+  "overlay": { "kind": "dialog", "width": 0.92, "height": 0.9 },
+  "palette": [
+    { "title": "Agent board", "command": "mod.open", "args": { "name": "agent-board" }, "words": "agents overview office issues who is doing what" }
+  ]
+}

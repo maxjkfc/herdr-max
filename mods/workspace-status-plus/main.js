@@ -119,8 +119,13 @@ export default class WorkspaceStatusPlus extends View {
       .when(Boolean(space?.branch), (el) => el.child(label("branch", space.branch)))
       .child(
         h_flex()
+          .id("status-agents")
           .gap(6)
           .items_center()
+          .cursor_pointer()
+          .hover((s) => s.text_color(t.foreground))
+          .tooltip("Agent Office：所有 agent 在做什麼")
+          .on_click(() => run("mod.open", { name: "agent-board" }))
           .child(div().size(6).rounded(3).bg(t.dim))
           .child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
           .when(needs > 0, (el) =>
