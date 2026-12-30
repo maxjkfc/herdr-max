@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { JQ_BRIEF, JQ_FINAL, JQ_STEP, PROBE, SUMMARY, ago, alertsOf, fmtCost, fmtTokens, shape } from "../mods/agent-info/probe.js";
+import { JQ_BOARD, JQ_BRIEF, JQ_FINAL, JQ_STEP, PROBE, SUMMARY, ago, alertsOf, fmtCost, fmtTokens, shape } from "../mods/agent-info/probe.js";
 
 // Real path: lsof reports /private/var for macOS's /var temp folders.
 const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-info-")));
@@ -234,8 +234,75 @@ test("omp: todo progress, edited paths, and the PR from gh pr create", () => {
   expect(s.touched).toEqual(["/code/x/a.js", "/code/x/b.js"]);
   expect([s.toolErrors, s.errStreak]).toEqual([1, 0]);
   expect(s.pr).toBe("https://github.com/o/r/pull/9");
-  expect(s.plan).toEqual({ total: 1, done: 1, current: null, items: [{ text: "a", status: "completed" }] });
+  expect(s.plan).toEqual({ total: 1, done: 1, current: null, items: [{ text: "a", status: "completed" }], phases: [{ name: "P", total: 1, done: 1 }] });
   expect(s.window).toBe(1000);
+});
+
+// A session that names, reads, opens, merges and closes issues and PRs, as omp logs it.
+const refsFile = join(root, "sessions", "-refs", "R.jsonl");
+mkdirSync(join(root, "sessions", "-refs"), { recursive: true });
+{
+  const at = (sec) => `2026-01-01T00:00:0${sec}Z`;
+  const call = (sec, id, name, args) => reply(at(sec), [{ type: "toolCall", id, name, arguments: args }], usage(1, 0));
+  const res = (sec, toolCallId, text) => ({ type: "message", timestamp: at(sec), message: { role: "toolResult", toolName: "bash", toolCallId, isError: false, content: [{ type: "text", text }] } });
+  writeFileSync(refsFile, jsonl(
+    ask(at(0), "先看#12跟 https://github.com/o/r/issues/7，step#3 與 abc#4 不算"),
+    call(1, "c1", "bash", { command: "cd x; direnv exec . gh issue view 12 -R o/r --json title" }),
+    res(2, "c1", '{"title":"t"} see https://github.com/o/r/issues/99'),
+    call(3, "c2", "bash", { command: "gh issue create --title new -F /tmp/b.md" }),
+    res(4, "c2", "https://github.com/o/r/issues/20\n"),
+    call(5, "c3", "bash", { command: "gh pr create --fill" }),
+    res(6, "c3", "https://github.com/o/r/pull/21\n"),
+    call(7, "c4", "bash", { command: "gh pr merge 21 --squash" }),
+    call(8, "c5", "bash", { command: "gh issue close 20 && gh pr list --limit 40" }),
+    call(9, "c6", "read", { path: "pr://o2/r2/5" }),
+    ask("2026-01-01T00:01:00Z", "再開一張"),
+    ask("2026-01-01T00:01:00Z", "再開一張"),
+  ));
+}
+
+test("omp: the issues and PRs a session worked with, and what it did to each", () => {
+  const s = one("omp", refsFile);
+  expect(Object.keys(s.refs).sort()).toEqual(["12", "20", "21", "5", "7"]);
+  expect(s.refs[7]).toMatchObject({ n: 7, kind: "issue", repo: "o/r" });
+  // Named by the person without a kind, then read as an issue; the URL in a view's output is not a ref.
+  expect(s.refs[12]).toEqual({ n: 12, kind: "issue", at: "2026-01-01T00:00:01Z" });
+  expect(s.refs[20]).toMatchObject({ kind: "issue", repo: "o/r", act: "close" });
+  expect(s.refs[21]).toMatchObject({ kind: "pr", repo: "o/r", act: "merge" });
+  expect(s.refs[5]).toMatchObject({ kind: "pr", repo: "o2/r2" });
+  expect(s.repos).toEqual({ "o/r": 4 });
+  expect(s.pr).toBe("https://github.com/o/r/pull/21");
+  expect(s.ghNew).toBeUndefined();
+});
+
+test("omp: the last instructions in order, a repeat kept once", () => {
+  expect(one("omp", refsFile).asks.map((q) => q.text)).toEqual(["先看#12跟 https://github.com/o/r/issues/7，step#3 與 abc#4 不算", "再開一張"]);
+});
+
+test("Claude: refs from Bash commands and from what gh create printed", () => {
+  const file = join(root, "claude-refs.jsonl");
+  const use = (id, command) => ({ type: "assistant", sessionId: "s", message: { id, model: "m", usage: {}, content: [{ type: "tool_use", id: `tu-${id}`, name: "Bash", input: { command } }] } });
+  writeFileSync(file, jsonl(
+    use("a", "gh issue create -t x"),
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu-a", content: "https://github.com/o/r/issues/3" }] } },
+    use("b", "gh pr view 4"),
+  ));
+  const s = one("claude", file);
+  expect(s.refs[3]).toMatchObject({ kind: "issue", repo: "o/r", act: "create" });
+  expect(s.refs[4]).toMatchObject({ kind: "pr" });
+});
+
+test("SUMMARY with JQ_BOARD: what the board shows per agent, refs newest first", () => {
+  const holder = hold(refsFile);
+  try {
+    const r = Bun.spawnSync(["sh", "-c", SUMMARY, "sh", `t1 omp ${holder.pid}`, JQ_STEP, JQ_BOARD, "{}"], { env });
+    const row = JSON.parse(r.stdout.toString().trim());
+    expect(row).toMatchObject({ a: "t1", repo: "o/r", prompt: "再開一張", pr: "https://github.com/o/r/pull/21", plan: null });
+    expect(row.refs.map((x) => x.n)).toEqual([5, 20, 21, 12, 7]);
+    expect(row.asks.length).toBe(2);
+  } finally {
+    holder.kill();
+  }
 });
 
 test("tokens split by model when the session switches models, side calls marked", () => {

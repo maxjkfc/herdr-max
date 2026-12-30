@@ -547,7 +547,18 @@ export default class Agents extends View {
                 .when(n.blocked > 0, (el) => el.child(div().id("ag-n-blocked").flex_none().px(5).h(16).rounded(4).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().tooltip(`${n.blocked} needs you`).child(String(n.blocked))))
                 .when(n.done > 0, (el) => el.child(h_flex().id("ag-n-done").flex_none().gap(3).items_center().text_size(10.5).text_color(t.done).tooltip(`${n.done} done`).child(div().size(6).rounded(3).bg(t.done)).child(String(n.done)))),
             )
-            .child(
+            .child(h_flex().flex_none().gap(8).items_center()
+              .child(
+              div()
+                .id("ag-board")
+                .text_size(11)
+                .text_color(t.dim)
+                .hover((s) => s.text_color(t.foreground))
+                .on_click(() => run("mod.open", { name: "agent-board" }))
+                .tooltip("Agent board: who is doing what")
+                .child(svg("mods/workspace-chrome/monitor.svg").size(14)),
+              )
+              .child(
               div()
                 .id("ag-sort")
                 .text_size(11)
@@ -556,6 +567,7 @@ export default class Agents extends View {
                 .on_click(() => openOverlay({ mod: "agents-plus", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
                 .tooltip(`Sort agents: ${sort.label}`)
                 .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
+              ),
             ),
         ),
       )

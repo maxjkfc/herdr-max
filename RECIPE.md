@@ -28,6 +28,7 @@ A developer-focused Herdr desktop layout (`layouts/main-custom.json`) and modula
 - **Quota Monitoring & Drawer (`Ctrl+A` → `u`)**:
   - `status-quota` runs `fetch-quota.py` every 120s, reading Claude OAuth usage, Codex rate limits + credit balance, and all Google Antigravity/Gemini accounts recorded in `~/.omp/agent/agent.db`.
   - Clicking any quota card or pressing `Ctrl+A` → `u` opens a `480×540` popup showing full reset countdowns (`1h 50m (16:29)`).
+- **Agent board (`Ctrl+A` → `B`)**: `agent-board` opens as a 92%×90% dialog with one card per agent (needs you, done, working, idle): session title, the current step or last reply, your last three instructions, task progress, and the issues and PRs the session worked with (read from its log; titles and state from `gh api graphql`, cached). `hjkl` / arrows move, `Enter` or a click goes to the agent, `1`–`9` go straight to a card, `r` refreshes, `Esc` closes.
 - **File links (`link-nvim`)**: Ctrl/Cmd-click a file path in any terminal to open it in Neovim in a new split to the right, at its line/column when the path carries them. The app resolves `~` and relative paths and only offers existing files; URLs and remote-machine links pass to the default handler (the browser).
 
 ## Built from
@@ -48,6 +49,7 @@ A developer-focused Herdr desktop layout (`layouts/main-custom.json`) and modula
   - `mods/link-nvim/link.js` (`mod.json`; a view-less Ctrl/Cmd-click file-link handler, opened in Neovim in a new right split)
   - `mods/review/` (`main.js`, `send.js`, `drafts.js`, `worktrees.js`, `diff.js`, `diffview.js`, `filetree.js`, `highlight.js`, `startagent.js`, `mod.json`; `diff`/`diffview`/`filetree`/`highlight`/`startagent` are mirrors of the `git-remote` ones, see `scripts/check-mirrors.sh`; `drafts.js` and `worktrees.js` are pure and tested)
   - `mods/scrollback/main.js` (`mod.json`)
+  - `mods/agent-board/` (`main.js`, `logic.js`, `probe.js`, `mod.json`; `probe.js` is a mirror of `agent-info`'s, `logic.js` is pure and tested)
 - **Keys**: `keys.json` (`global`, `terminal`, `mod:tmux-prefix`, `mod:picker-copy`, `mod:worktree-plus`, `mod:git-remote`, `mod:git-graph`, `mod:scrollback`)
 
 ## Watch out
