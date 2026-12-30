@@ -10,7 +10,7 @@ import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar } from "gpui
 import { agents, checking, closeOverlay, exec, hc, nextCommand, props, run, setShared, settings, shared, theme, window } from "herdr";
 import { JQ_BOARD, JQ_STEP, SUMMARY, CTX_WARN, ago, alertsOf, ctxPct, fmtCost, kindOf, modelsFor } from "./probe.js";
 import { CAST, CAST8, PROPS, PROPS8 } from "./cast.js";
-import { SEAT_GAP, SEAT_W, assign, clean, focus, home, layout, lead, loungeHeight, oneLine, paras, parseRefs, prune, refView, refsQuery, restFit, seats, slugOf, span, step, toolChip, walkFit, wanted } from "./logic.js";
+import { SEAT_GAP, SEAT_W, assign, clean, focus, home, layout, lead, loungeHeight, oneLine, paras, parseRefs, prune, refView, refsQuery, restFit, seats, slugOf, span, step, toolChip, wanted } from "./logic.js";
 
 const POLL_MS = 10000;
 const RETRY_MS = 5 * 60000; // a GitHub lookup that failed is not tried again sooner
@@ -22,14 +22,14 @@ const TEXT_MAX = 1.6; // a seat's text grows with it, up to this
 // The office is drawn in one of two skins, each with its own pictures and colors whatever the theme. `paint`: a
 // watercolor on paper, a cottage room; the paintings are light, and their soft edges only sit well on the paper
 // they were painted on. `pixel`: the same cast as 8-bit sprites in an office with carpet tiles, a copier, a water
-// cooler and a vending machine, square corners, and the idle walking about instead of sitting down.
+// cooler and a vending machine, and square corners.
 // ink / faded: text on the floor; pen / penFaded: text on a sheet (a bubble, the clock); rooms: a Space's patch of
 // floor, washed with `wash` (alpha). lounge: what stands under the desks, each piece's height as a share of the
-// tallest: on the left, in the middle, on the right. nook: what stays at the two ends when the idle sit there (the
-// right end goes first when they need the room); where they walk the whole lounge stays.
+// tallest: on the left, in the middle, on the right. nook: what stays at the two ends when the idle sit there; the
+// right end goes first when they need the room.
 const SKINS = {
   paint: {
-    label: "水彩", art: "mods/agent-board/art", cast: CAST, props: PROPS, square: false, walks: false, floor: null,
+    label: "水彩", art: "mods/agent-board/art", cast: CAST, props: PROPS, square: false, floor: null,
     paper: "#f3e9d2", wall: "#e4d3ae", wood: "#a8794f", sheet: "#fffaf0",
     ink: "#4a3528", faded: "#8a7560", pen: "#4a3528", penFaded: "#8a7560",
     rooms: ["#c0504d", "#4f7fa8", "#6f9a5b", "#d9a441", "#8a6fa8", "#3f8f8f"], wash: "1e",
@@ -37,11 +37,12 @@ const SKINS = {
     nook: [[["shelf", 1], ["lounge", 0.8]], [["plant", 0.65], ["stove", 0.9], ["cabinet", 0.7]]],
   },
   pixel: {
-    label: "8-bit", art: "mods/agent-board/art8", cast: CAST8, props: PROPS8, square: true, walks: true, floor: "floor",
+    label: "8-bit", art: "mods/agent-board/art8", cast: CAST8, props: PROPS8, square: true, floor: "floor",
     paper: "#d6cfbf", wall: "#b9c6d2", wood: "#5f574f", sheet: "#fff1e8",
     ink: "#1d2b53", faded: "#5f574f", pen: "#1d2b53", penFaded: "#5f574f",
     rooms: ["#ff004d", "#29adff", "#00a651", "#ffa300", "#7e2553", "#008751"], wash: "26",
     lounge: { left: [["shelf", 1], ["copier", 0.8]], mid: ["lounge", 0.8], right: [["plant", 0.7], ["cooler", 0.85], ["counter", 0.7], ["vending", 1]] },
+    nook: [[["shelf", 1], ["copier", 0.8]], [["cooler", 0.85], ["counter", 0.7], ["vending", 1]]],
   },
 };
 const FLOOR_WIDE = 30 / 17; // the carpet picture's width over its height
@@ -477,42 +478,6 @@ export default class AgentBoard extends View {
         .child([a.space_name, a.since != null ? span(now - a.since) : null].filter(Boolean).join(" · ")));
   }
 
-  // An idle agent in the 8-bit office: it walks its stretch of the break area, `from`..`to` px from the area's
-  // left and back, a little nearer and farther as it goes, two steps in turn, wearing its title on a plate.
-  // `size` is its picture's side, `wide` the plate's room, `lift` how far it strays upward. All of it is native
-  // animation: nothing redraws.
-  walker(t, a, index, now, size, wide, from, to, lift) {
-    const f = this.facts(t, a);
-    const who = skin.cast[this.looks.get(a.address) ?? 0];
-    const on = a.address === this.sel;
-    const text = Math.max(11, Math.min(13, size / 9));
-    const pace = 24 + (index * 7) % 13; // px a second, not the same for everyone
-    const step = (n, a0, a1) => image(`${skin.art}/${who.id}-walk${n}.webp`).absolute().left(0).top(0).w(size).h(size)
-      // Far out of 0..1 either way, so it is fully there or fully gone: the two pictures take turns.
-      .loop("opacity", { from: a0, to: a1, period: 520, easing: "linear" });
-    const about = [a.space_name, a.since != null ? span(now - a.since) : null].filter(Boolean).join(" · ");
-    return div().absolute().bottom((index % 3) * 8).left(from).w(wide)
-      .when(to !== from, (el) => el.loop("left", { from, to, period: Math.max(4000, Math.round(Math.abs(to - from) / pace * 2000)), easing: "linear" }))
-      .child(v_flex().id(`seat-${a.address}`).relative().w_full().items_center().tooltip(`${f.title}（${about}）：${f.state.text}`)
-        .when(lift > 0, (el) => el.loop("top", { from: 0, to: -lift, period: 5200 + (index * 1700) % 4100 }))
-        .when(!this.talk, (el) => el.cursor_pointer().on_click((_e, cx) => this.turnTo(a.address, cx)))
-        .child(div().relative().flex_none().w(size).h(size).child(step(1, -20, 21)).child(step(2, 21, -20)))
-        .child(h_flex().flex_none().max_w(wide).h(text * 1.7).px(4).gap(4).items_center().bg(on ? skin.ink : skin.sheet)
-          .border_1().border_color(skin.ink).text_color(on ? skin.sheet : skin.ink)
-          .when(index < 9, (el) => el.child(div().flex_none().text_size(text * 0.85).font_bold().child(String(index + 1))))
-          .child(div().min_w(0).truncate().text_size(text).font_semibold().child(f.title))));
-  }
-
-  // The break area of the 8-bit office, `w` × `h`, with the idle walking in it, in front of the furniture: each
-  // has a stretch that reaches well into its neighbors', so they pass one another.
-  yard(t, people, first, now, w, h) {
-    const fit = walkFit(people.length, w, h);
-    return div().absolute().left(18).bottom(6).w(w).h(h)
-      .children(people.slice(0, fit.shown).map((a, i) => this.walker(t, a, first + i, now, fit.size, fit.wide, ...fit.stretches[i], fit.lift)))
-      .when(people.length > fit.shown, (el) => el.child(div().absolute().right(4).top(0).px(4).bg(skin.sheet).text_size(11).font_semibold().text_color(skin.ink)
-        .child(`還有 ${people.length - fit.shown} 個在走動`)));
-  }
-
   // The back wall: windows on the day or the night, a cork board, the time and a painting.
   wall(h, width, now) {
     const tall = h - 14;
@@ -541,13 +506,6 @@ export default class AgentBoard extends View {
   // The lounge with the idle agents in it, `h` high in a floor `w` wide: they sit between the furniture at its two
   // ends, which makes way (the right end first) when they need the room. `first`: the first one's place in key order.
   nook(t, people, first, now, w, h) {
-    if (skin.walks) {
-      // The whole lounge stays, as tall as fits the width, and they walk the floor's width in front of it.
-      const all = [...skin.lounge.left, skin.lounge.mid, ...skin.lounge.right];
-      return div().absolute().left(0).right(0).bottom(0).h(h + 6)
-        .child(this.lounge(Math.min(h, Math.floor((w - 36) / (wideOf(all) + 0.2)))))
-        .child(this.yard(t, people, first, now, w - 36, h));
-    }
     const piece = ([name, tall]) => prop(name, h * tall);
     let ends = skin.nook, fit = null;
     for (const keep of [2, 1, 0]) {

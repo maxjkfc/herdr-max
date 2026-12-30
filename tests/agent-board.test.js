@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { FRESH_MS, SETTLED_MS, assign, clean, focus, layout, lead, loungeHeight, move, paras, parseRefs, prune, refView, refsQuery, restFit, seats, slugOf, span, step, toolChip, walkFit, wanted } from "../mods/agent-board/logic.js";
+import { FRESH_MS, SETTLED_MS, assign, clean, focus, layout, lead, loungeHeight, move, paras, parseRefs, prune, refView, refsQuery, restFit, seats, slugOf, span, step, toolChip, wanted } from "../mods/agent-board/logic.js";
 
 test("seats: by Space, then by terminal number; a state change moves nobody", () => {
   const list = [
@@ -88,31 +88,6 @@ test("toolChip: the tool and what it works on, a path as its file name", () => {
   expect(toolChip("bash", "cd app && bun test tests/agent-board.test.js")).toBe("bash cd app && bun test tests…");
   expect(toolChip("todo", "")).toBe("todo");
   expect(toolChip(null, "x")).toBeNull();
-});
-
-describe("walkFit", () => {
-  test("one walker has the whole floor, as tall as the height allows", () => {
-    const fit = walkFit(1, 1200, 200);
-    expect(fit.size).toBe(139);
-    expect(fit.stretches).toEqual([[0, 1200 - fit.wide]]);
-    expect(fit.lift).toBe(19);
-  });
-  test("several: each walks its share and half of each neighbor's, inside the floor", () => {
-    const fit = walkFit(4, 1200, 200);
-    expect(fit.shown).toBe(4);
-    expect(fit.stretches).toEqual([[0, 450 - fit.wide], [150, 750 - fit.wide], [450, 1050 - fit.wide], [750, 1200 - fit.wide]]);
-  });
-  test("many: smaller, never under the smallest, and only those the floor holds", () => {
-    expect(walkFit(12, 600, 200).size).toBe(62);
-    const fit = walkFit(40, 600, 200);
-    expect(fit.size).toBe(56);
-    expect(fit.shown).toBe(15);
-    for (const [from, to] of fit.stretches) expect(from >= 0 && to >= from && to <= 600 - fit.wide).toBe(true);
-  });
-  test("nobody, or no floor", () => {
-    expect(walkFit(0, 600, 200).shown).toBe(0);
-    expect(walkFit(3, 0, 200).shown).toBe(0);
-  });
 });
 
 describe("step", () => {

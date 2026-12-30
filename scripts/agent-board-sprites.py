@@ -29,8 +29,6 @@ background everywhere." With `pixel` as the third argument they are cut with har
 when resized, each picture brought down to 32 colors and saved without loss.
 
 The 8-bit set is an office, so it differs in what it holds:
-  w01.png, w02.png, ...  instead of rNN.png: the character walking, two steps side by side, whole body from the front
-                         (the model given the 8-bit cNN.png as the character to repeat).
   officeA.png            2x2, drawn as pixel art from the start: a water cooler, a photocopier, a vending machine, a
                          counter with a coffee machine.
   officeB.png            2x2: an office window on a city by day, the same at night, a whiteboard, a shelf of binders.
@@ -180,18 +178,8 @@ def main(src, dst, style="paint"):
             save(canvas, dst / f"{sheet.stem}-{state}.webp")
             tops[state] = round(1 - img.height / SPRITE, 3)
         cast[sheet.stem] = tops
-    for sheet in [] if PIXEL else sorted(src.glob("r[0-9][0-9].png")):
+    for sheet in sorted(src.glob("r[0-9][0-9].png")):
         save(alone(sheet, SPRITE), dst / f"c{sheet.stem[1:]}-rest.webp")
-    for sheet in sorted(src.glob("w[0-9][0-9].png")) if PIXEL else []:
-        steps = pieces(cut_out(sheet), (1, 2))
-        boxes = [box(p) for p in steps]
-        scale = SPRITE / max(max(x1 - x0, y1 - y0) for x0, y0, x1, y1 in boxes)  # one scale for the two steps
-        for n, (step, (x0, y0, x1, y1)) in enumerate(zip(steps, boxes), start=1):
-            img = Image.fromarray(step[y0:y1, x0:x1], "RGBA")
-            img = resized(img, (max(1, round(img.width * scale)), max(1, round(img.height * scale))))
-            canvas = Image.new("RGBA", (SPRITE, SPRITE), (0, 0, 0, 0))
-            canvas.paste(img, ((SPRITE - img.width) // 2, SPRITE - img.height))
-            save(canvas, dst / f"c{sheet.stem[1:]}-walk{n}.webp")
     if PIXEL:
         floor(dst / "floor.webp")
     if (src / "helper.png").exists():

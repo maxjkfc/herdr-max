@@ -76,27 +76,6 @@ export function restFit(n, w, h, label = 34) {
   return { size: 64, perRow, shown: Math.min(n, rows * perRow) };
 }
 
-const WALK_MIN = 56, WALK_MAX = 165; // a walker's picture, px
-const PLATE = 26; // its name plate under it
-
-/** How `n` people off duty walk a floor `w` × `h`: {shown, size, wide, lift, stretches}. Each is a picture `size`
- *  square over a name plate, in a place `wide` across, and strays up to `lift` px upward. They may pass in front of
- *  one another, so they are as large as the height allows until there are many; when even the smallest would
- *  crowd, only `shown` of them walk. stretches[i] is [from, to], the left edge of the i-th one's place at the two
- *  ends of its walk: its own share of the floor and half of each neighbor's. */
-export function walkFit(n, w, h) {
-  if (n <= 0 || w <= 0) return { shown: 0, size: 0, wide: 0, lift: 0, stretches: [] };
-  const shown = Math.min(n, Math.max(1, Math.floor(w / (WALK_MIN * 0.7))));
-  const size = Math.max(WALK_MIN, Math.min(WALK_MAX, Math.floor(w / (shown * 0.8)), Math.floor((h - PLATE) * 0.8)));
-  const wide = Math.max(Math.round(size * 1.25), 104);
-  const slot = w / shown, last = Math.max(0, w - wide);
-  const stretches = Array.from({ length: shown }, (_, i) => {
-    const from = Math.round(Math.min(last, Math.max(0, (i - 0.5) * slot)));
-    return [from, Math.max(from, Math.round(Math.min(last, (i + 1.5) * slot - wide)))];
-  });
-  return { shown, size, wide, lift: Math.max(0, Math.min(30, h - size - PLATE - 16)), stretches };
-}
-
 /** The short tag for the tool an agent is using: its name and what it works on, a path as its file name. null
  *  without a tool. */
 export function toolChip(tool, what, max = 30) {
