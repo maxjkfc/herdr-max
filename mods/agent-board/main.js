@@ -90,6 +90,7 @@ export default class AgentBoard extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
     this.scroll = ScrollHandle.new();
+    this.talkScroll = ScrollHandle.new();
     this.rows = new Map(); // address → its session as JQ_BOARD prints it
     this.live = new Map(); // address → { cwd, msg }: where the agent is and the step it reports now
     this.repos = new Map(); // address → the repo its bare issue numbers belong to
@@ -226,6 +227,7 @@ export default class AgentBoard extends View {
   // Opens an agent's conversation (or, with null, closes it) with an empty line to type on.
   turnTo(address, cx) {
     this.talk = address;
+    this.toEnd = Boolean(address);
     if (address) this.sel = address;
     this.note = null;
     this.input.set_value("");
@@ -492,7 +494,7 @@ export default class AgentBoard extends View {
     const f = this.facts(t, a);
     const s = f.s;
     const w = Math.max(320, Math.min(780, width - 56));
-    const asks = (s?.asks?.length ? s.asks : s?.prompt ? [{ text: s.prompt, at: s.promptAt, reply: s.reply }] : []).slice().reverse();
+    const asks = (s?.asks?.length ? s.asks : s?.prompt ? [{ text: s.prompt, at: s.promptAt, reply: s.reply }] : []);
     const plan = s?.plan?.total ? s.plan : null;
     const phases = (plan?.phases ?? []).filter((p) => p.name);
     const refs = f.views;
@@ -511,15 +513,37 @@ export default class AgentBoard extends View {
         .children(lines.map((l) => div().text_color(color ?? t.foreground).child(l))));
     const talk = asks.flatMap((q, i) => {
       const answer = paras(q.reply);
-      // Newest first, and within an exchange the instruction before its answer.
+      // Oldest first, as in a chat, and within an exchange the instruction before its answer.
       return [
         said(true, "你", q.at, paras(q.text, 8)),
         answer.length ? said(false, who, null, answer)
-          : i === 0 && a.status === "working" ? said(false, who, null, ["還在處理，尚未回覆"], t.dim)
+          : i === asks.length - 1 && a.status === "working" ? said(false, who, null, ["還在處理，尚未回覆"], t.dim)
           : null,
       ].filter(Boolean);
     });
     const section = (text) => div().flex_none().pt(4).text_size(10.5).font_semibold().text_color(t.dim).child(text);
+
+    // Tasks and issues first, then the exchanges, the newest last, next to where you type; it opens scrolled there.
+    const body = [
+      ...(plan ? [section("任務"),
+        h_flex().flex_none().gap(8).items_center()
+          .child(div().flex_none().font_semibold().text_color(plan.done === plan.total ? t.done : t.foreground).child(`${plan.done}/${plan.total}`))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(plan.current ?? "")),
+        ...(phases.length > 1 ? phases.map((p) => h_flex().flex_none().gap(8).text_color(t.muted)
+          .child(div().w(34).flex_none().text_color(p.done === p.total ? t.done : t.dim).child(`${p.done}/${p.total}`))
+          .child(div().flex_1().min_w(0).truncate().child(p.name))) : [])] : []),
+      ...(refs.length ? [section("Issue / PR"),
+        ...refs.slice(0, REFS_SHOWN).map((r) => this.ref(t, a, r)),
+        ...(refs.length > REFS_SHOWN ? [div().flex_none().text_size(10.5).text_color(t.dim)
+          .child(`還有 ${refs.length - REFS_SHOWN} 個：${refs.slice(REFS_SHOWN).map((r) => `#${r.n}`).join(" ")}`)] : [])] : []),
+      section(asks.length ? "你們最近談的（最新在下，最多 5 段）" : "對話"),
+      ...(asks.length ? talk : [div().text_color(t.dim)
+        .child(f.x?.fail === "nosession" ? "找不到這個 agent 的 session 檔" : s ? "這個 session 還沒有你的指令。" : this.at ? "讀不到這個 agent 的對話（需要 jq 與 lsof，且是 omp、Claude Code 或 Codex）。" : "讀取中…")]),
+    ];
+    if (this.toEnd && asks.length) {
+      this.toEnd = false;
+      this.talkScroll.scroll_to_item(body.length - 1);
+    }
 
     return v_flex().id("talk").w(w).p(14).gap(10).rounded(12)
       .bg(t.popover).border_1().border_color(t.border)
@@ -544,22 +568,7 @@ export default class AgentBoard extends View {
       // The exchanges scroll under a height of their own: a scroll area sized only by the window around it grows
       // to its content and never scrolls. 300 is the rest of the window: header, input, footer and margins.
       .child(div().relative().flex_none().child(Scrollbar.vertical("talk-body").absolute().inset_0())
-        .child(v_flex().id("talk-body").max_h(Math.max(120, height - 300)).gap(7).pr(10).overflow_y_scroll()
-        .child(section(asks.length ? `你們最近談的（最新在上，最多 5 段）` : "對話"))
-        .when(!asks.length, (el) => el.child(div().text_color(t.dim)
-          .child(f.x?.fail === "nosession" ? "找不到這個 agent 的 session 檔" : s ? "這個 session 還沒有你的指令。" : this.at ? "讀不到這個 agent 的對話（需要 jq 與 lsof，且是 omp、Claude Code 或 Codex）。" : "讀取中…")))
-        .children(talk)
-        .when(Boolean(plan), (el) => el.child(section("任務"))
-          .child(h_flex().flex_none().gap(8).items_center()
-            .child(div().flex_none().font_semibold().text_color(plan.done === plan.total ? t.done : t.foreground).child(`${plan.done}/${plan.total}`))
-            .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(plan.current ?? "")))
-          .when(phases.length > 1, (el) => el.children(phases.map((p) => h_flex().flex_none().gap(8).text_color(t.muted)
-            .child(div().w(34).flex_none().text_color(p.done === p.total ? t.done : t.dim).child(`${p.done}/${p.total}`))
-            .child(div().flex_1().min_w(0).truncate().child(p.name))))))
-        .when(refs.length > 0, (el) => el.child(section("Issue / PR"))
-          .children(refs.slice(0, REFS_SHOWN).map((r) => this.ref(t, a, r)))
-          .when(refs.length > REFS_SHOWN, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim)
-            .child(`還有 ${refs.length - REFS_SHOWN} 個：${refs.slice(REFS_SHOWN).map((r) => `#${r.n}`).join(" ")}`))))))
+        .child(v_flex().id("talk-body").max_h(Math.max(120, height - 300)).gap(7).pr(10).overflow_y_scroll().track_scroll(this.talkScroll).children(body)))
       // Answering from here: what you type goes to its terminal. Not while it waits at a dialog.
       .child(a.status === "blocked"
         ? div().flex_none().text_size(11.5).text_color(t.blocked).child("它正在等你回答終端機裡的問題或確認框，這裡送不進去：按「前往」處理。")
