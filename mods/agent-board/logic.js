@@ -1,4 +1,4 @@
-// Pure pieces of the agent board: who sits where, what each character looks like, grid moves, text shaping, what a
+// Pure pieces of the agent board: who sits where, which character each agent is, grid moves, text shaping, what a
 // session did with an issue or PR, and the GitHub lookup that names them.
 
 /** Agents in seat order: by Space, then by terminal. A seat doesn't move when its agent's state changes, so a
@@ -8,54 +8,36 @@ export function seats(list) {
     || x.address.localeCompare(y.address, undefined, { numeric: true }));
 }
 
-// A character is a number: hair style, hair color and shirt (what tells two apart at a glance), then skin, what it
-// wears on its head and what stands on its desk.
-const STYLES = 6, HAIRS = 6, SHIRTS = 6, SKINS = 4, EXTRAS = 5, ITEMS = 4;
-const DISTINCT = STYLES * HAIRS * SHIRTS;
-const LOOKS = DISTINCT * SKINS * EXTRAS * ITEMS;
-
-/** The traits of character `n`, each an index into the board's lists. `extra`: glasses, a bow, a straw hat, or (3, 4)
- *  nothing; `item` on the desk: a mug, a plant, books or a little sprout. */
-export function look(n) {
-  return {
-    style: n % STYLES,
-    hair: Math.floor(n / STYLES) % HAIRS,
-    shirt: Math.floor(n / (STYLES * HAIRS)) % SHIRTS,
-    skin: Math.floor(n / DISTINCT) % SKINS,
-    extra: Math.floor(n / (DISTINCT * SKINS)) % EXTRAS,
-    item: Math.floor(n / (DISTINCT * SKINS * EXTRAS)) % ITEMS,
-  };
-}
-
 function hash(s) {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
   return h >>> 0;
 }
 
-/** A character per agent: Map address → number. Chosen from the address, so an agent looks the same every time the
- *  board opens; one already in `prev` keeps its character, and no two share hair style, hair color and shirt. */
-export function assign(prev, addresses) {
+/** A character per agent: Map address → its place in a cast of `count`. Chosen from the address, so an agent is the
+ *  same character every time the board opens; one already in `prev` keeps its character, and no two agents share
+ *  one until the whole cast is taken. */
+export function assign(prev, addresses, count) {
   const out = new Map(), used = new Set();
   for (const a of addresses) {
     if (!prev?.has(a)) continue;
     out.set(a, prev.get(a));
-    used.add(prev.get(a) % DISTINCT);
+    used.add(prev.get(a));
   }
   for (const a of addresses) {
     if (out.has(a)) continue;
-    let n = hash(a) % LOOKS;
-    for (let i = 1; used.has(n % DISTINCT) && used.size < DISTINCT; i++) n = hash(`${a}#${i}`) % LOOKS;
+    let n = hash(a) % count;
+    while (used.has(n) && used.size < count) n = (n + 1) % count;
     out.set(a, n);
-    used.add(n % DISTINCT);
+    used.add(n);
   }
   return out;
 }
 
-export const SEAT_W = 176, SEAT_H = 204, SEAT_GAP = 10; // a seat at scale 1
-const SEAT_MAX = 2.5;
+export const SEAT_W = 176, SEAT_H = 246, SEAT_GAP = 10; // a seat at scale 1
+const SEAT_MAX = 3.2;
 
-/** How `n` seats fill a floor of `w` × `h`: {cols, scale}, the arrangement that draws them largest (up to 2.5×); of
+/** How `n` seats fill a floor of `w` × `h`: {cols, scale}, the arrangement that draws them largest (up to 3.2×); of
  *  equals the one with the fewest empty places in its last row, then the widest. When they don't all fit at scale 1
  *  they stay that size and the floor scrolls. */
 export function layout(n, w, h) {
@@ -71,10 +53,10 @@ export function layout(n, w, h) {
 }
 
 /** How tall the lounge under the desks is drawn in a room `w` wide with `spare` height below the last row: what is
- *  spare up to 280, less in a narrow room (its furniture is 5.8 times as wide as tall); 0 when under 80 would fit. */
-export function loungeHeight(w, spare) {
-  const h = Math.floor(Math.min(280, spare - 12, w / 5.8));
-  return h >= 80 ? h : 0;
+ *  spare up to 380, less in a narrow room (its furniture is `wide` times as wide as tall); 0 when under 90 would fit. */
+export function loungeHeight(w, spare, wide) {
+  const h = Math.floor(Math.min(380, spare - 12, w / wide));
+  return h >= 90 ? h : 0;
 }
 
 /** The seat a direction key moves to in a grid of `cols` columns. It stays put at an edge; going down from above a
@@ -103,7 +85,7 @@ export function paras(s, max = 12) {
   const all = (s ?? "").split("\n")
     .filter((l) => !/^\s*\|?[\s:|-]*-[\s:|-]*\|[\s:|-]*$/.test(l))
     .map((l) => l.replace(/\*\*|__|`/g, "").replace(/^\s*#+\s+/, "").trim())
-    .map((l) => (/^\|.*\|$/.test(l) ? l.slice(1, -1).split("|").map((c) => c.trim()).filter(Boolean).join(" · ") : l))
+    .map((l) => (l.startsWith("|") ? l.split("|").map((c) => c.trim()).filter(Boolean).join(" · ") : l))
     .filter(Boolean);
   return all.length > max ? [...all.slice(0, max), "…"] : all;
 }

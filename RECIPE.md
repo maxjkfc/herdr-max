@@ -28,7 +28,7 @@ A developer-focused Herdr desktop layout (`layouts/main-custom.json`) and modula
 - **Quota Monitoring & Drawer (`Ctrl+A` → `u`)**:
   - `status-quota` runs `fetch-quota.py` every 120s, reading Claude OAuth usage, Codex rate limits + credit balance, and all Google Antigravity/Gemini accounts recorded in `~/.omp/agent/agent.db`.
   - Clicking any quota card or pressing `Ctrl+A` → `u` opens a `480×540` popup showing full reset countdowns (`1h 50m (16:29)`).
-- **Agent board (`Ctrl+A` → `B`)**: `agent-board` opens as a 92%×90% dialog drawn as an office in a hand-inked storybook style (a wall with windows, desks in rows, a lounge with a sofa, a cat and a stove when there is room): one character at a desk per agent, each with its own look, a bubble above its head with what it is doing now, and a raised hand when it needs you (a check when finished, asleep when idle). A click or `Enter` opens the conversation window: your last five instructions with the agent's answers, task progress, and the issues and PRs the session worked with (read from its log; titles and state from `gh api graphql`, cached). `hjkl` / arrows move, `1`–`9` go straight to an agent's terminal, `r` refreshes, `Esc` closes.
+- **Agent board (`Ctrl+A` → `B`)**: `agent-board` opens as a 92%×90% dialog painted as an office in watercolor (a wall with windows, desks in rows, a lounge with a sofa, a cat and a stove when there is room): each agent is one of twelve painted characters at a desk, with a bubble above its head saying what it is doing now, and a raised hand when it needs you (cheering when finished, asleep when idle). A click or `Enter` opens the conversation window: your last five instructions with the agent's answers, task progress, and the issues and PRs the session worked with (read from its log; titles and state from `gh api graphql`, cached). `hjkl` / arrows move, `1`–`9` go straight to an agent's terminal, `r` refreshes, `Esc` closes.
 - **File links (`link-nvim`)**: Ctrl/Cmd-click a file path in any terminal to open it in Neovim in a new split to the right, at its line/column when the path carries them. The app resolves `~` and relative paths and only offers existing files; URLs and remote-machine links pass to the default handler (the browser).
 
 ## Built from
@@ -49,7 +49,7 @@ A developer-focused Herdr desktop layout (`layouts/main-custom.json`) and modula
   - `mods/link-nvim/link.js` (`mod.json`; a view-less Ctrl/Cmd-click file-link handler, opened in Neovim in a new right split)
   - `mods/review/` (`main.js`, `send.js`, `drafts.js`, `worktrees.js`, `diff.js`, `diffview.js`, `filetree.js`, `highlight.js`, `startagent.js`, `mod.json`; `diff`/`diffview`/`filetree`/`highlight`/`startagent` are mirrors of the `git-remote` ones, see `scripts/check-mirrors.sh`; `drafts.js` and `worktrees.js` are pure and tested)
   - `mods/scrollback/main.js` (`mod.json`)
-  - `mods/agent-board/` (`main.js`, `logic.js`, `probe.js`, `mod.json`, `art/*.svg`; `probe.js` is a mirror of `agent-info`'s, `logic.js` is pure and tested)
+  - `mods/agent-board/` (`main.js`, `logic.js`, `cast.js`, `probe.js`, `mod.json`, `art/*.webp`; `probe.js` is a mirror of `agent-info`'s, `logic.js` is pure and tested, `cast.js` and `art/` come from `scripts/agent-board-sprites.py`)
 - **Keys**: `keys.json` (`global`, `terminal`, `mod:tmux-prefix`, `mod:picker-copy`, `mod:worktree-plus`, `mod:git-remote`, `mod:git-graph`, `mod:scrollback`)
 
 ## Watch out

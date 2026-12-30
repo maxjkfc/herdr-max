@@ -1,14 +1,15 @@
 // Every agent on one screen, as an office: each agent is a character at a desk with what it is doing now above its
 // head, and one that needs you raises its hand. A click opens what you and it said to each other, its tasks and the
 // issues and PRs its session worked with. Opens as a dialog (Ctrl+A → B, or the board button in the Agents header).
-// The pictures are in art/, drawn like a hand-inked storybook (soft shapes, brown outlines, muted colors): heads and
-// hair as one-color shapes tinted here with their outlines beside them (-line), faces and furniture in their own colors.
+// The pictures are in art/: a cast of painted characters, each in four poses at its desk, and the room's furniture
+// (watercolors from an image model, cut by scripts/agent-board-sprites.py; cast.js holds their measurements).
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, closeOverlay, exec, hc, props, run, settings, theme, window } from "herdr";
 import { JQ_BOARD, JQ_STEP, SUMMARY, CTX_WARN, ago, alertsOf, ctxPct, fmtCost, kindOf, modelsFor } from "./probe.js";
-import { SEAT_GAP, SEAT_W, assign, clean, home, layout, lead, look, loungeHeight, move, oneLine, paras, parseRefs, prune, refView, refsQuery, seats, slugOf, span, wanted } from "./logic.js";
+import { CAST, PROPS } from "./cast.js";
+import { SEAT_GAP, SEAT_W, assign, clean, home, layout, lead, loungeHeight, move, oneLine, paras, parseRefs, prune, refView, refsQuery, seats, slugOf, span, wanted } from "./logic.js";
 
 const POLL_MS = 10000;
 const RETRY_MS = 5 * 60000; // a GitHub lookup that failed is not tried again sooner
@@ -19,16 +20,14 @@ const TEXT_MAX = 1.6; // a seat's text grows with it, up to this
 
 const ART = "mods/agent-board/art";
 
-// The office is a picture, so it has its own colors: only its walls, floor and writing follow the theme.
-const INK = "#4a3528"; // every outline
-const SKIN = ["#fbe3cf", "#f2cfae", "#dba77f", "#a9744f"];
-const HAIR = ["#2d2622", "#5b3a26", "#8a5a34", "#c98f4e", "#a5492f", "#6f7a86"];
-const SHIRT = ["#c0504d", "#d9a441", "#6f9a5b", "#4f7fa8", "#e8dcc0", "#8a6fa8"];
-// [behind the head, on it, ears show]: a bob, pigtails, short, long with a parting, a ponytail, curls.
-const STYLE = [[null, "bob", false], ["tails", "cap", false], [null, "short", true], ["long", "part", false], ["pony", "swoop", true], [null, "curly", false]];
-const EXTRA = ["glasses", "bow", "hat"];
-const WOOD = "#c79a6b", WOOD_DARK = "#a8794f", CHAIR = "#6b5a4c", PAPER = "#f6f1e3", LID = "#e8dcc0";
-const FIG_W = 120, FIG_H = 108;
+// The office is a painting on paper, so it has its own colors whatever the theme: the paintings are light, and
+// their soft edges only sit well on the paper they were painted on.
+const PAPER = "#f3e9d2", WALL = "#e4d3ae", WOOD = "#a8794f", SHEET = "#fffaf0";
+const INK = "#4a3528", FADED = "#8a7560";
+const SPRITE = 150; // a character's square in a seat SEAT_W wide
+// The lounge, left to right, each piece's height as a share of the tallest: two on the left, the sofa, three on the right.
+const LOUNGE = [["shelf", 1], ["plant", 0.8], ["lounge", 0.85], ["plant", 0.65], ["stove", 0.9], ["cabinet", 0.7]];
+const LOUNGE_WIDE = LOUNGE.reduce((sum, [name, tall]) => sum + tall * PROPS[name], 0) + 0.6; // with the gaps between
 
 // sh -c LOOKUP sh <folder> <GraphQL query>: asks GitHub as the account the folder's nearest .envrc names with
 // "gh auth token --user NAME" (git-remote's convention), else as gh's active one. Prints gh's JSON, or nothing.
@@ -57,7 +56,10 @@ function clock(ms, seconds = true) {
 }
 
 // How tall seat() draws a seat at scale `u`: the bubble, the character and two lines of text.
-const seatHeight = (u) => { const k = Math.min(u, TEXT_MAX); return 26 + 66 * k + FIG_H * u; };
+const seatHeight = (u) => { const k = Math.min(u, TEXT_MAX); return 28 + 68 * k + SPRITE * u; };
+const prop = (name, tall) => image(`${ART}/${name}.webp`).flex_none().h(tall).w(tall * PROPS[name]);
+// The pose a character is drawn in for an agent's state.
+const poseOf = (who, status) => (status in who.top ? status : "working");
 
 // The agent's icon from the app's program table: a one-color glyph or a picture.
 function icon(p, size, color) {
@@ -65,67 +67,15 @@ function icon(p, size, color) {
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
 }
 
-// Character `n` at its desk at scale `u`, on a 120 × 100 canvas under the bubble's tail: it types and nods while
-// working, raises a waving hand when it needs you, holds up a check when it has finished, and sleeps when idle.
-// Its laptop carries the agent's icon; `plate` is the number on its desk.
-function figure(t, a, n, u = 1, plate = null) {
-  const at = (x, y, w, h) => div().absolute().left(x * u).top(y * u).w(w * u).h(h * u);
-  const box = (x, y, w, h, r, color) => at(x, y, w, h).rounded(r * u).bg(color).border(1.2 * u).border_color(INK);
-  const dot = (cx, cy, r, color) => box(cx - r, cy - r, 2 * r, 2 * r, r, color);
-  // The head's pictures share one 64 × 64 box, and a tinted shape is followed by its outline.
-  const onHead = (el) => el.absolute().left(28 * u).top(0).w(64 * u).h(64 * u);
-  const shape = (name, color) => [onHead(svg(`${ART}/${name}.svg`)).text_color(color), onHead(image(`${ART}/${name}-line.svg`))];
-  const k = look(n);
-  const skin = SKIN[k.skin], hair = HAIR[k.hair], shirt = SHIRT[k.shirt];
-  const [behind, front, ears] = STYLE[k.style];
-  const st = a.status;
-  const busy = st === "working";
-  const pic = icon(a.program, 13 * u, INK);
-
-  const head = at(0, 0, FIG_W, 66)
-    .when(busy, (el) => el.loop("top", { from: 0, to: 1.5 * u, period: 900 }))
-    .when(ears, (el) => el.child(dot(37.5, 37, 4.2, skin)).child(dot(82.5, 37, 4.2, skin)))
-    .child(onHead(svg(`${ART}/head.svg`)).text_color(skin))
-    .child(onHead(image(`${ART}/face-${st in { working: 1, blocked: 1, done: 1, idle: 1 } ? st : "working"}.svg`)))
-    .children(shape(`hair-${front}`, hair))
-    .when(Boolean(EXTRA[k.extra]), (el) => el.child(onHead(image(`${ART}/extra-${EXTRA[k.extra]}.svg`))));
-  const item = [
-    [box(98, 69, 9, 9, 2.5, PAPER), at(104.5, 70.5, 6, 6).rounded(3 * u).border(1.2 * u).border_color(INK)],
-    [dot(99, 67, 4, "#6f9a5b"), dot(105, 63.5, 4.5, "#8fb878"), dot(109, 68, 4, "#5e9450"), box(98, 71, 12, 7, 2, "#c8704f")],
-    [box(95, 74, 16, 4, 1, "#c0504d"), box(96, 70, 14, 4, 1, "#4f7fa8"), box(97, 66, 12, 4, 1, "#d9a441")],
-    // A little sprout that keeps the agent company.
-    [box(102.5, 62, 5, 6, 2.5, "#6f9a5b"), dot(104, 72, 6, PAPER), at(101.2, 70.7, 1.7, 1.7).rounded(u).bg(INK), at(105.2, 70.7, 1.7, 1.7).rounded(u).bg(INK)],
-  ][k.item];
-
-  return div().relative().flex_none().w(FIG_W * u).h(FIG_H * u)
-    .child(at(62, 0, 5, 5).rounded(2.5 * u).bg(t.raised))
-    .child(at(59, 6, 3, 3).rounded(1.5 * u).bg(t.raised))
-    .child(at(0, 8, FIG_W, FIG_H - 8)
-      .child(box(36, 38, 48, 46, 12, CHAIR))
-      .when(Boolean(behind), (el) => el.children(shape(`hair-${behind}`, hair)))
-      .when(st === "blocked", (el) => el.child(at(83, 12, 16, 52)
-        .loop("top", { from: 12 * u, to: 7 * u, period: 600 })
-        .child(box(3, 12, 10, 40, 5, shirt)).child(dot(8, 7, 7, skin))))
-      .child(box(42, 52, 36, 32, 14, shirt))
-      .child(box(33, 58, 10, 21, 5, shirt))
-      .when(st !== "blocked", (el) => el.child(box(77, 58, 10, 21, 5, shirt)))
-      .child(head)
-      .child(box(4, 78, 112, 8, 4, WOOD))
-      .child(at(10, 85, 100, 15).rounded_bl(4 * u).rounded_br(4 * u).bg(WOOD_DARK).border(1.2 * u).border_color(INK))
-      .when(plate != null, (el) => el.child(at(52, 89, 16, 8).rounded(2 * u).bg("#00000040")
-        .flex().items_center().justify_center().text_size(6.5 * u).font_semibold().text_color("#ffffffd8").child(String(plate))))
-      .child(box(44, 55, 32, 24, 4, LID).flex().items_center().justify_center().when(Boolean(pic), (el) => el.child(pic)))
-      .when(busy, (el) => el.child(at(58.7, 56.7, 2.6, 2.6).rounded(1.3 * u).bg(t.working).loop("opacity", { from: 0.25, to: 1, period: 1000 })))
-      .child(dot(36, 78, 5, skin).when(busy, (el) => el.loop("top", { from: 73 * u, to: 71.5 * u, period: 380 })))
-      .when(st !== "blocked", (el) => el.child(dot(84, 78, 5, skin).when(busy, (el) => el.loop("top", { from: 73 * u, to: 71.5 * u, period: 520 }))))
-      .children(item)
-      .when(st === "blocked", (el) => el.child(box(98, 0, 18, 18, 9, t.blocked)
-        .flex().items_center().justify_center().text_size(12 * u).font_bold().text_color("#ffffff").child("!")
-        .loop("opacity", { from: 0.55, to: 1, period: 900 })))
-      .when(st === "done", (el) => el.child(box(94, 8, 20, 20, 10, t.done)
-        .flex().items_center().justify_center().loop("top", { from: 8 * u, to: 4 * u, period: 1600 })
-        .child(svg(`${ICON}/check.svg`).size(12 * u).text_color("#ffffff"))))
-      .when(st === "idle", (el) => el.child(at(94, 0, 26, 16).text_size(11 * u).font_semibold().text_color(t.muted).frames(["z", "zZ", "zZz", ""], 700))));
+// A character of the cast at its desk at scale `u`, in the pose of the agent's state: typing, an arm up for help,
+// cheering, or asleep. It sways as it works, hops while it waits for you and breathes slowly in its sleep.
+function figure(who, status, u = 1) {
+  const pose = poseOf(who, status);
+  const size = SPRITE * u;
+  const sway = { working: [1.5, 900], blocked: [3, 480], idle: [1, 2600] }[pose];
+  return div().relative().flex_none().w(size).h(size)
+    .child(image(`${ART}/${who.id}-${pose}.webp`).absolute().left(0).top(0).w(size).h(size)
+      .when(Boolean(sway), (el) => el.loop("top", { from: 0, to: -sway[0] * u, period: sway[1] })));
 }
 
 export default class AgentBoard extends View {
@@ -343,54 +293,69 @@ export default class AgentBoard extends View {
     };
   }
 
-  // One seat at scale `u`: what the agent is doing in a bubble of two lines, the character, the session title and
-  // where it runs.
+  // One seat at scale `u`: the character with what the agent is doing in a bubble right above its head (two lines;
+  // a raised hand pushes it up), then the seat's number, the session title and where it runs.
   seat(t, a, index, now, u) {
     const f = this.facts(t, a);
+    const who = CAST[this.looks.get(a.address) ?? 0];
     const on = a.address === this.sel;
     const quiet = a.status === "idle";
     const sub = [f.where || a.program?.name, f.machine].filter(Boolean).join(" · ");
     const k = Math.min(u, TEXT_MAX);
     const say = 11 * k;
+    const size = SPRITE * u, wide = SEAT_W * u - 12;
+    const pic = icon(a.program, 12 * k, FADED);
+    const badge = () => div().absolute().right(-4).top(-9 * k).w(18 * k).h(18 * k).rounded(9 * k).flex().items_center().justify_center();
+    const mark = a.status === "blocked" ? badge().bg(t.blocked).text_size(12 * k).font_bold().text_color("#ffffff").child("!").loop("opacity", { from: 0.5, to: 1, period: 900 })
+      : a.status === "done" ? badge().bg(t.done).child(svg(`${ICON}/check.svg`).size(11 * k).text_color("#ffffff"))
+      : quiet ? div().absolute().right(2).top(-15 * k).text_size(11 * k).font_semibold().text_color(FADED).frames(["z", "zZ", "zZz", ""], 700)
+      : null;
     // No box around a seat: only the selected one is marked, and the one under the pointer.
-    return v_flex().id(`seat-${a.address}`).flex_none().w(SEAT_W * u).px(8 * u).py(4).gap(2).items_center().rounded(14)
-      .border_1().border_color(on ? t.accent + "aa" : "#00000000").when(on, (el) => el.bg(t.accent + "1c"))
+    return v_flex().id(`seat-${a.address}`).flex_none().w(SEAT_W * u).py(4).gap(2).items_center().rounded(14)
+      .border_1().border_color(on ? INK + "99" : "#00000000").when(on, (el) => el.bg(INK + "14"))
       // Under the conversation window a seat takes no pointer.
-      .when(!this.talk, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+      .when(!this.talk, (el) => el.cursor_pointer().hover((s) => s.bg(INK + "0c"))
         .on_click((_e, cx) => { this.sel = this.talk = a.address; cx.notify(); }))
-      .child(v_flex().id(`say-${a.address}`).w_full().h(say * 3 + 12).flex_none().justify_end().tooltip(f.state.text)
-        .child(div().w_full().max_h(say * 3 + 8).overflow_hidden().px(7).py(3).rounded(12).bg(t.raised)
-          .border_1().border_color(quiet ? t.border : f.state.color + "99")
-          .text_center().text_size(say).text_color(quiet ? t.muted : t.foreground).child(f.state.text)))
-      .child(figure(t, a, this.looks.get(a.address) ?? 0, u, index < 9 ? index + 1 : null))
-      .child(div().id(`name-${a.address}`).w_full().truncate().text_center().text_size(12 * k).font_semibold().tooltip(f.title).child(f.title))
-      .child(h_flex().w_full().gap(5).items_center().justify_center().text_size(10.5 * k).text_color(t.dim)
+      .child(div().relative().flex_none().w(wide).h(size + say * 3 + 14)
+        .child(div().absolute().left((wide - size) / 2).bottom(0).child(figure(who, a.status, u)))
+        .child(div().id(`say-${a.address}`).absolute().left(0).right(0).bottom(size * (1 - who.top[poseOf(who, a.status)]) + 4 * u).tooltip(f.state.text)
+          .child(div().max_h(say * 3 + 8).overflow_hidden().px(7).py(3).rounded(12).bg(SHEET)
+            .border_1().border_color(quiet ? "#c9b99a" : f.state.color)
+            .text_center().text_size(say).text_color(quiet ? FADED : INK).child(f.state.text))
+          .when(Boolean(mark), (el) => el.child(mark))))
+      .child(h_flex().id(`name-${a.address}`).w_full().px(6).gap(5 * k).items_center().justify_center().tooltip(f.title)
+        .when(index < 9, (el) => el.child(div().flex_none().w(15 * k).h(15 * k).rounded(4).bg(INK + "20")
+          .text_size(9.5 * k).font_semibold().text_color(INK).flex().items_center().justify_center().child(String(index + 1))))
+        .child(div().min_w(0).truncate().text_size(12 * k).font_semibold().text_color(INK).child(f.title)))
+      .child(h_flex().w_full().gap(5).items_center().justify_center().text_size(10.5 * k).text_color(FADED)
+        .when(Boolean(pic), (el) => el.child(pic))
         .child(div().min_w(0).truncate().child(sub))
         .when(a.since != null, (el) => el.child(div().flex_none().child(span(now - a.since)))));
   }
 
-  // The back wall: windows on the day or the night, a whiteboard and the time.
-  wall(t, h, width, now) {
-    const tall = h - 22;
+  // The back wall: windows on the day or the night, a cork board, the time and a painting.
+  wall(h, width, now) {
+    const tall = h - 14;
     const hour = new Date(now).getHours();
-    const pane = `${ART}/window-${hour >= 6 && hour < 18 ? "day" : "night"}.svg`;
-    const each = Math.max(1, Math.min(3, Math.floor((width - tall * 4) / (tall * 4.4))));
-    const panes = () => Array.from({ length: each }, () => image(pane).flex_none().h(tall).w(tall * 1.6));
-    return h_flex().flex_none().h(h).px(20).items_center().justify_around().bg(t.raised).border_b(4).border_color(t.border)
+    const pane = `window-${hour >= 6 && hour < 18 ? "day" : "night"}`;
+    const each = Math.max(1, Math.min(3, Math.floor((width - tall * 3.4) / (tall * 3))));
+    const panes = () => Array.from({ length: each }, () => prop(pane, tall));
+    return h_flex().flex_none().h(h).px(20).items_center().justify_around().bg(WALL).border_b(5).border_color(WOOD)
       .children(panes())
-      .child(image(`${ART}/whiteboard.svg`).flex_none().h(tall).w(tall * 1.875))
-      .child(div().flex_none().px(10).h(Math.round(tall * 0.42)).rounded(6).bg(t.background).border_1().border_color(t.border)
-        .flex().items_center().text_size(Math.round(tall * 0.24)).font_bold().text_color(t.foreground).child(clock(now, false)))
+      .child(prop("board", tall))
+      .child(div().flex_none().px(tall * 0.14).h(Math.round(tall * 0.36)).rounded(6).bg(SHEET).border(2).border_color(WOOD)
+        .flex().items_center().text_size(Math.round(tall * 0.2)).font_bold().text_color(INK).child(clock(now, false)))
+      .child(prop("picture", tall))
       .children(panes());
   }
 
   // What stands on the floor under the desks when there is room: `h` is the tallest piece.
   lounge(h) {
-    const piece = (name, tall, ratio) => image(`${ART}/${name}.svg`).flex_none().h(tall).w(tall * ratio);
+    const piece = ([name, tall]) => prop(name, h * tall);
     return h_flex().absolute().left(18).right(18).bottom(6).items_end().justify_between()
-      .child(h_flex().items_end().gap(h * 0.06).child(piece("shelf", h, 90 / 110)).child(piece("plant", h * 0.8, 0.6)))
-      .child(piece("lounge", h * 0.85, 300 / 110))
-      .child(h_flex().items_end().gap(h * 0.06).child(piece("plant", h * 0.7, 0.6)).child(piece("stove", h * 0.95, 70 / 110)).child(piece("counter", h * 0.85, 1)));
+      .child(h_flex().items_end().gap(h * 0.06).children(LOUNGE.slice(0, 2).map(piece)))
+      .child(piece(LOUNGE[2]))
+      .child(h_flex().items_end().gap(h * 0.06).children(LOUNGE.slice(3).map(piece)));
   }
 
   // The conversation with one agent: its latest instructions with what it answered, newest first, then its tasks
@@ -432,7 +397,7 @@ export default class AgentBoard extends View {
       .bg(t.popover).border_1().border_color(t.border)
       .on_click((_e, cx) => cx.stop_propagation())
       .child(h_flex().flex_none().gap(12).items_center()
-        .child(figure(t, a, this.looks.get(a.address) ?? 0))
+        .child(div().flex_none().p(4).rounded(12).bg(PAPER).child(figure(CAST[this.looks.get(a.address) ?? 0], a.status, 0.7)))
         .child(v_flex().flex_1().min_w(0).gap(4)
           .child(div().truncate().text_size(15).font_bold().child(f.title))
           .child(h_flex().gap(7).items_center().text_size(11.5).text_color(t.muted)
@@ -477,7 +442,7 @@ export default class AgentBoard extends View {
     const t = theme();
     const now = Date.now();
     const list = seats(agents());
-    this.looks = assign(this.looks, list.map((a) => a.address));
+    this.looks = assign(this.looks, list.map((a) => a.address), CAST.length);
     if (!list.some((a) => a.address === this.sel)) this.sel = (list.find((a) => a.focused) ?? list[0])?.address ?? null;
     const open = this.talk ? list.find((a) => a.address === this.talk) ?? null : null;
     if (!open) this.talk = null;
@@ -485,12 +450,12 @@ export default class AgentBoard extends View {
     const width = (this.width ?? 1200) / zoom, height = (this.height ?? 800) / zoom;
     // The room is the dialog without its padding and header; its floor is what the wall leaves, less the gutter of
     // the scrollbar and a margin above the first row.
-    const wallH = Math.max(70, Math.min(110, Math.round(height * 0.11)));
+    const wallH = Math.max(90, Math.min(150, Math.round(height * 0.13)));
     const floorW = width - 36, floorH = height - 66 - wallH - 8;
     const { cols, scale } = layout(list.length, floorW, floorH);
     const rowCount = Math.ceil(list.length / cols);
     const rowsH = rowCount * seatHeight(scale) + Math.max(0, rowCount - 1) * SEAT_GAP;
-    const loungeH = loungeHeight(floorW, floorH - rowsH);
+    const loungeH = loungeHeight(floorW, floorH - rowsH, LOUNGE_WIDE);
     // What neither the desks nor the lounge take spreads the rows apart, as aisles, and the seats of a row a little.
     const aisle = Math.max(0, Math.floor((floorH - rowsH - (loungeH ? loungeH + 12 : 0)) / (rowCount + 1)));
     const between = SEAT_GAP + Math.max(0, Math.min(SEAT_W * scale * 0.25, (floorW - cols * SEAT_W * scale - (cols - 1) * SEAT_GAP) / (cols + 1)));
@@ -518,11 +483,11 @@ export default class AgentBoard extends View {
     const desks = v_flex().id("board-grid").absolute().inset_0().pt(8 + aisle).gap(SEAT_GAP + aisle).pr(6).items_center().overflow_y_scrollbar().track_scroll(this.scroll)
       .children(rows.map((r, ri) => div().flex().flex_row().flex_none().gap(between).w(cols * SEAT_W * scale + (cols - 1) * between)
         .children(r.map((a, ci) => this.seat(t, a, ri * cols + ci, now, scale)))));
-    const room = v_flex().flex_1().min_h(0).rounded(10).overflow_hidden().bg(t.surface).border_1().border_color(t.border)
-      .child(this.wall(t, wallH, floorW, now))
+    const room = v_flex().flex_1().min_h(0).rounded(10).overflow_hidden().bg(PAPER).border_1().border_color(t.border)
+      .child(this.wall(wallH, floorW, now))
       .child(div().relative().flex_1().min_h(0)
         .when(loungeH > 0, (el) => el.child(this.lounge(loungeH)))
-        .child(list.length ? desks : div().p(16).text_color(t.dim).child("還沒有 agent 回報狀態。")));
+        .child(list.length ? desks : div().p(16).text_color(FADED).child("還沒有 agent 回報狀態。")));
 
     return v_flex().id("agent-board").relative().track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx, list, cols))

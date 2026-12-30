@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { FRESH_MS, SETTLED_MS, assign, clean, layout, lead, look, loungeHeight, move, paras, parseRefs, prune, refView, refsQuery, seats, slugOf, span, wanted } from "../mods/agent-board/logic.js";
+import { FRESH_MS, SETTLED_MS, assign, clean, layout, lead, loungeHeight, move, paras, parseRefs, prune, refView, refsQuery, seats, slugOf, span, wanted } from "../mods/agent-board/logic.js";
 
 test("seats: by Space, then by terminal number; a state change moves nobody", () => {
   const list = [
@@ -14,36 +14,43 @@ test("seats: by Space, then by terminal number; a state change moves nobody", ()
 });
 
 describe("assign", () => {
-  const many = Array.from({ length: 60 }, (_, i) => (i % 2 ? `ody/t${i}` : `t${i}`));
-  const main = (n) => { const k = look(n); return `${k.style}/${k.hair}/${k.shirt}`; };
-  test("no two agents share hair style, hair color and shirt", () => {
-    expect(new Set([...assign(new Map(), many).values()].map(main)).size).toBe(many.length);
+  const many = Array.from({ length: 16 }, (_, i) => (i % 2 ? `ody/t${i}` : `t${i}`));
+  test("no two agents are the same character while the cast lasts", () => {
+    expect([...assign(new Map(), many.slice(0, 12), 12).values()].sort((x, y) => x - y)).toEqual([...Array(12).keys()]);
+  });
+  test("more agents than characters: everyone still gets one of the cast", () => {
+    const got = [...assign(new Map(), many, 12).values()];
+    expect(got.length).toBe(16);
+    expect(got.every((n) => n >= 0 && n < 12)).toBe(true);
+    expect(new Set(got.slice(0, 12)).size).toBe(12);
   });
   test("an agent keeps its character when others come and go", () => {
-    const first = assign(new Map(), many.slice(0, 30));
-    const later = assign(first, [...many.slice(40), ...many.slice(0, 30)]);
-    for (const a of many.slice(0, 30)) expect(later.get(a)).toBe(first.get(a));
-    expect(assign(new Map(), ["t7"]).get("t7")).toBe(assign(new Map(), ["t7"]).get("t7"));
+    const first = assign(new Map(), many.slice(0, 6), 12);
+    const later = assign(first, [...many.slice(8), ...many.slice(0, 6)], 12);
+    for (const a of many.slice(0, 6)) expect(later.get(a)).toBe(first.get(a));
+    expect(assign(new Map(), ["t7"], 12).get("t7")).toBe(assign(new Map(), ["t7"], 12).get("t7"));
   });
 });
 
 test("paras: plain lines without blanks or Markdown marks, cut with an ellipsis", () => {
   expect(paras("## 結果\n\n- **已合併** `main`\n\n  下一段")).toEqual(["結果", "- 已合併 main", "下一段"]);
   expect(paras("a\nb\nc\nd", 2)).toEqual(["a", "b", "…"]);
-  expect(paras("| 項目 | 現況 |\n|---|:--|\n| WAF 規則 | 沒有 |\n- 不是表格 | 的一行")).toEqual(["項目 · 現況", "WAF 規則 · 沒有", "- 不是表格 | 的一行"]);
+  expect(paras("| 項目 | 現況 |\n|---|:--|\n| WAF 規則 | 沒有 |\n- 不是表格 | 的一行\n| 12-20 | 被截斷的…")).toEqual(["項目 · 現況", "WAF 規則 · 沒有", "- 不是表格 | 的一行", "12-20 · 被截斷的…"]);
   expect(paras(null)).toEqual([]);
 });
 
 describe("layout", () => {
   test("a few agents in a big room are drawn large, in full rows", () => {
-    expect(layout(10, 2300, 1700)).toEqual({ cols: 5, scale: 2.5 });
-    expect(layout(1, 2300, 1700)).toEqual({ cols: 1, scale: 2.5 });
+    const ten = layout(10, 2300, 1700);
+    expect(ten.cols).toBe(5);
+    expect(ten.scale).toBeCloseTo((2300 - 40) / (5 * 176));
+    expect(layout(1, 2300, 1700)).toEqual({ cols: 1, scale: 3.2 });
   });
   test("the room's height limits the size; of equal sizes the rows without empty places win", () => {
     // 3, 4 or 5 columns all make two rows of the same height: 3 + 3 rather than 5 + 1.
-    const { cols, scale } = layout(6, 1200, 500);
+    const { cols, scale } = layout(6, 1200, 560);
     expect(cols).toBe(3);
-    expect(scale).toBeCloseTo((500 - 10) / (2 * 204));
+    expect(scale).toBeCloseTo((560 - 10) / (2 * 246));
   });
   test("too many for the room: full-size seats, as many columns as fit, and the floor scrolls", () => {
     expect(layout(40, 800, 500)).toEqual({ cols: 4, scale: 1 });
@@ -52,11 +59,11 @@ describe("layout", () => {
 });
 
 test("loungeHeight: the spare height below the desks, capped, narrower rooms get less, too little gets none", () => {
-  expect(loungeHeight(2300, 700)).toBe(280);
-  expect(loungeHeight(2300, 150)).toBe(138);
-  expect(loungeHeight(700, 700)).toBe(120);
-  expect(loungeHeight(2300, 90)).toBe(0);
-  expect(loungeHeight(400, 700)).toBe(0);
+  expect(loungeHeight(2300, 700, 5)).toBe(380);
+  expect(loungeHeight(2300, 150, 5)).toBe(138);
+  expect(loungeHeight(700, 700, 5)).toBe(140);
+  expect(loungeHeight(2300, 100, 5)).toBe(0);
+  expect(loungeHeight(400, 700, 5)).toBe(0);
 });
 
 describe("move", () => {
