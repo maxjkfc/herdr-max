@@ -6,7 +6,7 @@
 // (watercolors from an image model, cut by scripts/agent-board-sprites.py; cast.js holds their measurements).
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, Input, InputState, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar } from "gpui-base";
 import { agents, checking, closeOverlay, exec, hc, props, run, settings, theme, window } from "herdr";
 import { JQ_BOARD, JQ_STEP, SUMMARY, CTX_WARN, ago, alertsOf, ctxPct, fmtCost, kindOf, modelsFor } from "./probe.js";
 import { CAST, PROPS } from "./cast.js";
@@ -521,7 +521,7 @@ export default class AgentBoard extends View {
     });
     const section = (text) => div().flex_none().pt(4).text_size(10.5).font_semibold().text_color(t.dim).child(text);
 
-    return v_flex().id("talk").w(w).max_h(Math.max(240, height - 56)).p(14).gap(10).rounded(12)
+    return v_flex().id("talk").w(w).p(14).gap(10).rounded(12)
       .bg(t.popover).border_1().border_color(t.border)
       .on_click((_e, cx) => cx.stop_propagation())
       .child(h_flex().flex_none().gap(12).items_center()
@@ -541,7 +541,10 @@ export default class AgentBoard extends View {
             .flex().items_center().cursor_pointer().tooltip("切到這個 agent 的終端機").child("前往 ⏎")
             .on_click((_e, cx) => { cx.stop_propagation(); this.go(a); }))
           .child(div().text_size(10.5).text_color(t.dim).child("← → 換人 · i 打字 · Esc 返回"))))
-      .child(v_flex().id("talk-body").flex_1().min_h(0).gap(7).pr(6).overflow_y_scrollbar()
+      // The exchanges scroll under a height of their own: a scroll area sized only by the window around it grows
+      // to its content and never scrolls. 300 is the rest of the window: header, input, footer and margins.
+      .child(div().relative().flex_none().child(Scrollbar.vertical("talk-body").absolute().inset_0())
+        .child(v_flex().id("talk-body").max_h(Math.max(120, height - 300)).gap(7).pr(10).overflow_y_scroll()
         .child(section(asks.length ? `你們最近談的（最新在上，最多 5 段）` : "對話"))
         .when(!asks.length, (el) => el.child(div().text_color(t.dim)
           .child(f.x?.fail === "nosession" ? "找不到這個 agent 的 session 檔" : s ? "這個 session 還沒有你的指令。" : this.at ? "讀不到這個 agent 的對話（需要 jq 與 lsof，且是 omp、Claude Code 或 Codex）。" : "讀取中…")))
@@ -556,7 +559,7 @@ export default class AgentBoard extends View {
         .when(refs.length > 0, (el) => el.child(section("Issue / PR"))
           .children(refs.slice(0, REFS_SHOWN).map((r) => this.ref(t, a, r)))
           .when(refs.length > REFS_SHOWN, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim)
-            .child(`還有 ${refs.length - REFS_SHOWN} 個：${refs.slice(REFS_SHOWN).map((r) => `#${r.n}`).join(" ")}`)))))
+            .child(`還有 ${refs.length - REFS_SHOWN} 個：${refs.slice(REFS_SHOWN).map((r) => `#${r.n}`).join(" ")}`))))))
       // Answering from here: what you type goes to its terminal. Not while it waits at a dialog.
       .child(a.status === "blocked"
         ? div().flex_none().text_size(11.5).text_color(t.blocked).child("它正在等你回答終端機裡的問題或確認框，這裡送不進去：按「前往」處理。")
