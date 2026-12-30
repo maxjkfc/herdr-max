@@ -10,7 +10,7 @@ import { v_flex, h_flex, Input, InputState, ScrollHandle } from "gpui-base";
 import { agents, checking, closeOverlay, exec, hc, props, run, settings, theme, window } from "herdr";
 import { JQ_BOARD, JQ_STEP, SUMMARY, CTX_WARN, ago, alertsOf, ctxPct, fmtCost, kindOf, modelsFor } from "./probe.js";
 import { CAST, PROPS } from "./cast.js";
-import { SEAT_GAP, SEAT_W, assign, clean, home, layout, lead, loungeHeight, oneLine, paras, parseRefs, prune, refView, refsQuery, restFit, seats, slugOf, span, step, toolChip, wanted } from "./logic.js";
+import { SEAT_GAP, SEAT_W, assign, clean, focus, home, layout, lead, loungeHeight, oneLine, paras, parseRefs, prune, refView, refsQuery, restFit, seats, slugOf, span, step, toolChip, wanted } from "./logic.js";
 
 const POLL_MS = 10000;
 const RETRY_MS = 5 * 60000; // a GitHub lookup that failed is not tried again sooner
@@ -61,8 +61,8 @@ function clock(ms, seconds = true) {
   return `${two(d.getHours())}:${two(d.getMinutes())}${seconds ? `:${two(d.getSeconds())}` : ""}`;
 }
 
-// How tall seat() draws a seat at scale `u`: the bubble with its tag, the character, two lines of text and the bar.
-const seatHeight = (u) => { const k = Math.min(u, TEXT_MAX); return 30 + 82 * k + SPRITE * u; };
+// How tall seat() draws a seat at scale `u`: the bubble with its tag, the character, three lines of text and the bar.
+const seatHeight = (u) => { const k = Math.min(u, TEXT_MAX); return 30 + 100 * k + SPRITE * u; };
 // How full an agent's context is, as a color: plenty left, getting full, nearly out.
 const ctxColor = (pct) => (pct >= CTX_WARN ? "#c0504d" : pct >= CTX_SHOW ? "#d9a441" : "#6f9a5b");
 const prop = (name, tall) => image(`${ART}/${name}.webp`).flex_none().h(tall).w(tall * PROPS[name]);
@@ -346,10 +346,16 @@ export default class AgentBoard extends View {
       : a.status === "done" ? { label: "結果", color: t.done, text: said || "完成了" }
       : { label: "結果", color: t.dim, text: said || "閒置" };
     const tab = /^\d+$/.test(a.tab_name ?? "") ? null : a.tab_name;
+    const views = (s?.refs ?? []).map((r) => refView(r, s.repo ?? this.repos.get(a.address) ?? null, this.refs)).filter((r) => !r.missing);
+    // The session's own title goes stale (see focus), so the line under a character is what it is on now.
+    const own = clean(s?.title) || clean(a.title) || a.program?.name || a.address;
+    const now = focus(s?.asks?.length ? s.asks : s?.prompt ? [{ text: s.prompt }] : [], views, own);
     return {
-      x, s, live, state,
+      x, s, live, state, views, own, now,
       machine: machineOf(a.address),
-      title: clean(s?.title) || clean(a.title) || a.program?.name || a.address,
+      title: now.kind === "ref" ? `#${now.ref.n} ${now.text}` : now.kind === "ask" ? `「${now.text}」` : own,
+      // Where the line comes from, for a tooltip, with the session's title when the line isn't it.
+      about: `${{ ref: "手上還開著的 issue / PR", ask: "你最近交代的", title: "session 標題" }[now.kind]}${now.kind === "title" ? "" : `；session 標題：${own}`}`,
       tab,
       where: [a.space_name, tab].filter(Boolean).join(" / "),
       // The tool of the step it is on, with what the call works on when the log's last call is that tool's.
@@ -401,10 +407,11 @@ export default class AgentBoard extends View {
           .when(Boolean(f.tool), (el) => el.child(div().absolute().left(8).top(-8 * k).max_w(wide * 0.8).h(15 * k).px(5 * k).rounded(4).bg(WOOD)
             .flex().items_center().text_size(9 * k).font_semibold().text_color(SHEET).child(div().truncate().child(f.tool))))
           .when(Boolean(mark), (el) => el.child(mark))))
-      .child(h_flex().id(`name-${a.address}`).w_full().px(6).gap(5 * k).items_center().justify_center().tooltip(f.title)
-        .when(index < 9, (el) => el.child(div().flex_none().w(15 * k).h(15 * k).rounded(4).bg(INK + "20")
+      // What it is on now, on up to two lines, always two high so the seats of a row line up.
+      .child(div().id(`name-${a.address}`).flex().flex_row().w_full().h(36 * k).flex_none().px(6).gap(5 * k).justify_center().overflow_hidden().tooltip(`${f.title}（${f.about}）`)
+        .when(index < 9, (el) => el.child(div().flex_none().w(15 * k).h(15 * k).mt(1.5 * k).rounded(4).bg(INK + "20")
           .text_size(9.5 * k).font_semibold().text_color(INK).flex().items_center().justify_center().child(String(index + 1))))
-        .child(div().min_w(0).truncate().text_size(12 * k).font_semibold().text_color(INK).child(f.title)))
+        .child(div().min_w(0).text_center().text_size(12 * k).font_semibold().text_color(INK).child(f.title)))
       .child(h_flex().w_full().gap(5).items_center().justify_center().text_size(10.5 * k).text_color(FADED)
         .when(Boolean(pic), (el) => el.child(pic))
         .when(Boolean(sub), (el) => el.child(div().min_w(0).truncate().child(sub)))
@@ -488,7 +495,7 @@ export default class AgentBoard extends View {
     const asks = (s?.asks?.length ? s.asks : s?.prompt ? [{ text: s.prompt, at: s.promptAt, reply: s.reply }] : []).slice().reverse();
     const plan = s?.plan?.total ? s.plan : null;
     const phases = (plan?.phases ?? []).filter((p) => p.name);
-    const refs = (s?.refs ?? []).map((r) => refView(r, s.repo ?? this.repos.get(a.address) ?? null, this.refs)).filter((r) => !r.missing);
+    const refs = f.views;
     const alerts = s ? alertsOf(s, a.status, now).filter((al) => al.key !== "ctx") : [];
     const ctx = s ? ctxPct(s) : null;
     const pr = s?.pr?.match(/\/pull\/(\d+)/)?.[1];
@@ -520,9 +527,9 @@ export default class AgentBoard extends View {
       .child(h_flex().flex_none().gap(12).items_center()
         .child(div().flex_none().p(4).rounded(12).bg(PAPER).child(figure(CAST[this.looks.get(a.address) ?? 0], a.status, 0.7)))
         .child(v_flex().flex_1().min_w(0).gap(4)
-          .child(div().truncate().text_size(15).font_bold().child(f.title))
+          .child(div().id("talk-title").truncate().text_size(15).font_bold().tooltip(`${f.title}（${f.about}）`).child(f.title))
           .child(h_flex().gap(7).items_center().text_size(11.5).text_color(t.muted)
-            .child(div().min_w(0).truncate().child([f.where || who, f.machine].filter(Boolean).join(" · ")))
+            .child(div().min_w(0).truncate().child([f.where || who, f.machine, f.now.kind === "title" ? null : f.own].filter(Boolean).join(" · ")))
             .child(this.status(t, a))
             .when(a.since != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(span(now - a.since)))))
           .child(h_flex().id("talk-now").gap(7).items_center().tooltip(f.state.text)
@@ -632,13 +639,14 @@ export default class AgentBoard extends View {
       rows.push(bands);
     }
     // Rows are as wide as a full one, so a short last row starts under the first seat.
-    const desks = v_flex().id("board-grid").absolute().left(0).right(0).top(0).bottom(nookH ? nookH + 12 : 0)
+    // The scrolling column sits in a box of its own: the box keeps the rows off the lounge when they scroll.
+    const desks = div().absolute().left(0).right(0).top(0).bottom(nookH ? nookH + 12 : 0).overflow_hidden().child(v_flex().id("board-grid").size_full()
       .pt(12 + aisle).gap(SEAT_GAP + aisle).pr(6).items_center().overflow_y_scrollbar().track_scroll(this.scroll)
       .children(rows.map((bands) => div().flex().flex_row().flex_none().gap(between).w(cols * SEAT_W * scale + (cols - 1) * between)
         .children(bands.map((b) => h_flex().relative().flex_none().gap(between).rounded(18).bg(ROOMS[spaces.indexOf(b.name) % ROOMS.length] + "1e")
           .children(b.seats)
           .when(b.plate && Boolean(b.name), (el) => el.child(div().absolute().left(12).top(-9).h(18).px(8).rounded(5).bg(WOOD)
-            .border_1().border_color(INK + "66").flex().items_center().text_size(10.5).font_semibold().text_color(SHEET).child(b.name)))))));
+            .border_1().border_color(INK + "66").flex().items_center().text_size(10.5).font_semibold().text_color(SHEET).child(b.name))))))));
     const room = v_flex().flex_1().min_h(0).rounded(10).overflow_hidden().bg(PAPER).border_1().border_color(t.border)
       .child(this.wall(wallH, floorW, now))
       .child(div().relative().flex_1().min_h(0)

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { FRESH_MS, SETTLED_MS, assign, clean, layout, lead, loungeHeight, move, paras, parseRefs, prune, refView, refsQuery, restFit, seats, slugOf, span, step, toolChip, wanted } from "../mods/agent-board/logic.js";
+import { FRESH_MS, SETTLED_MS, assign, clean, focus, layout, lead, loungeHeight, move, paras, parseRefs, prune, refView, refsQuery, restFit, seats, slugOf, span, step, toolChip, wanted } from "../mods/agent-board/logic.js";
 
 test("seats: by Space, then by terminal number; a state change moves nobody", () => {
   const list = [
@@ -49,9 +49,9 @@ describe("layout", () => {
   });
   test("the room's height limits the size; of equal sizes the rows without empty places win", () => {
     // 3, 4 or 5 columns all make two rows of the same height: 3 + 3 rather than 5 + 1.
-    const { cols, scale } = layout(6, 1200, 620);
+    const { cols, scale } = layout(6, 1200, 660);
     expect(cols).toBe(3);
-    expect(scale).toBeCloseTo((620 - 10) / (2 * 266));
+    expect(scale).toBeCloseTo((660 - 10) / (2 * 284));
   });
   test("too many for the room: full-size seats, as many columns as fit, and the floor scrolls", () => {
     expect(layout(40, 800, 500)).toEqual({ cols: 4, scale: 1 });
@@ -159,11 +159,41 @@ test("span and slugOf", () => {
   expect(slugOf("git@gitlab.com:o/r.git")).toBeNull();
 });
 
+describe("focus", () => {
+  const view = (n, state, act, title = `Title ${n}`) => ({ n, state, act, title });
+  const asks = (...texts) => texts.map((text) => ({ text }));
+  test("the newest open issue or PR the session opened, not the merged one above it nor its old title", () => {
+    const views = [view(2633, "merged", null), view(2571, "merged", "merge"), view(2564, "open", "create"), view(2615, "open", "create")];
+    expect(focus(asks("我想要一個統計頁面，看得到每個計劃耗費多少額度", "合併了"), views, "DMCA: Check worker queue"))
+      .toEqual({ kind: "ref", ref: views[2], text: "Title 2564" });
+  });
+  test("an open one the session only looked at counts when one of your last two instructions names it", () => {
+    const views = [view(977, "open", null), view(2642, "open", null)];
+    expect(focus(asks("先看 #2642", "好", "繼續"), views, "T").kind).toBe("ask");
+    expect(focus(asks("先看#2642跟 abc#977", "好"), views, "T").ref.n).toBe(2642);
+  });
+  test("one without a GitHub title yet is passed over", () => {
+    expect(focus(asks("接手這張 issue 並整理成可以動手的計畫，先不要改檔"), [view(54, "open", "create", null)], "T"))
+      .toEqual({ kind: "ask", text: "接手這張 issue 並整理成可以動手的計畫，先不要改檔" });
+  });
+  test("no such issue: your latest instruction with something to it, a relayed one without hc's tag", () => {
+    expect(focus(asks("幫我看目前封存預檢的時間都花多久，都在哪裡比較久，列成表", "好，繼續", "合併了"), [], "T").text)
+      .toBe("幫我看目前封存預檢的時間都花多久，都在哪裡比較久，列成表");
+    expect(focus(asks('<hc from="t1 boss" reach="hc send t1">查 wp-ops 的 Cloudflare 額度最近一週用了多少</hc>'), [], "T").text)
+      .toBe("查 wp-ops 的 Cloudflare 額度最近一週用了多少");
+  });
+  test("only short instructions: the longest of the last five; nothing to go on: the session's title", () => {
+    expect(focus(asks("go clean", "還有什麼空間可以清理的", "清"), [], "GOCLR: Run go clean")).toEqual({ kind: "ask", text: "還有什麼空間可以清理的" });
+    expect(focus(asks("好", "繼續"), [], "GOCLR: Run go clean")).toEqual({ kind: "title", text: "GOCLR: Run go clean" });
+    expect(focus(null, null, "T")).toEqual({ kind: "title", text: "T" });
+  });
+});
+
 describe("refView", () => {
   const cache = { "o/r#1": { title: "Fix login", state: "merged", kind: "pr", at: 1 }, "o/r#2": { missing: true, at: 1 } };
   test("GitHub's state wins over what the session did; the title and kind come from GitHub", () => {
     expect(refView({ n: 1, kind: "issue", act: "create" }, "o/r", cache)).toEqual({
-      n: 1, kind: "pr", title: "Fix login", state: "merged", did: "這裡開的", missing: false, url: "https://github.com/o/r/pull/1",
+      n: 1, kind: "pr", act: "create", title: "Fix login", state: "merged", did: "這裡開的", missing: false, url: "https://github.com/o/r/pull/1",
     });
   });
   test("without an answer the session's own action gives the state", () => {

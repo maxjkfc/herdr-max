@@ -34,7 +34,7 @@ export function assign(prev, addresses, count) {
   return out;
 }
 
-export const SEAT_W = 176, SEAT_H = 266, SEAT_GAP = 10; // a seat at scale 1
+export const SEAT_W = 176, SEAT_H = 284, SEAT_GAP = 10; // a seat at scale 1
 const SEAT_MAX = 3.2;
 
 /** How `n` seats fill a floor of `w` × `h`: {cols, scale}, the arrangement that draws them largest (up to 3.2×); of
@@ -163,12 +163,36 @@ export function refView(ref, repo, cache) {
   return {
     n: ref.n,
     kind,
+    act: ref.act ?? null,
     title: known?.title ?? null,
     state: known?.state ?? AFTER[ref.act] ?? null,
     did: DID[ref.act] ?? null,
     missing: Boolean(hit?.missing),
     url: where ? `https://github.com/${where}/${kind === "pr" ? "pull" : "issues"}/${ref.n}` : null,
   };
+}
+
+/** An instruction as one line to read: without the tag hc wraps a relayed message in. */
+export const plainAsk = (s) => oneLine((s ?? "").replace(/<\/?hc\b[^>]*>/g, " "));
+
+/** What an agent is on now, for the line under its character. A session's own title can't say: omp names a
+ *  session once and renames it only when it re-plans (the tag before the colon never), so after a few topics the
+ *  title is about an old one. Read from the session instead, the first that applies:
+ *  - {kind: "ref", ref, text}: the newest issue or PR that is still open and is this session's business (it opened,
+ *    reopened or readied it, or one of your last two instructions names it), by its GitHub title;
+ *  - {kind: "ask", text}: your latest instruction with something to it (24 characters or more), else the longest
+ *    of the last five when it is more than a word;
+ *  - {kind: "title", text}: the session's title.
+ *  `asks`: [{text}] oldest first; `views`: the session's issues and PRs as refView gives them, newest first. */
+export function focus(asks, views, title) {
+  const said = (asks ?? []).map((q) => plainAsk(q.text));
+  const named = (n) => said.slice(-2).some((t) => new RegExp(`(?<![A-Za-z0-9_&/#])#${n}(?![A-Za-z0-9_])`).test(t));
+  const ref = (views ?? []).find((r) => r.state === "open" && r.title && (AFTER[r.act] === "open" || named(r.n)));
+  if (ref) return { kind: "ref", ref, text: ref.title };
+  const five = said.slice(-5);
+  const ask = [...five].reverse().find((t) => t.length >= 24) ?? five.reduce((best, t) => (t.length > best.length ? t : best), "");
+  if (ask.length >= 6) return { kind: "ask", text: ask };
+  return { kind: "title", text: title ?? "" };
 }
 
 const SLUG = /^[\w.-]+\/[\w.-]+$/;
