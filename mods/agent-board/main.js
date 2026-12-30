@@ -7,9 +7,9 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle, Scrollbar } from "gpui-base";
-import { agents, checking, closeOverlay, exec, hc, props, run, settings, theme, window } from "herdr";
+import { agents, checking, closeOverlay, exec, hc, props, run, setShared, settings, shared, theme, window } from "herdr";
 import { JQ_BOARD, JQ_STEP, SUMMARY, CTX_WARN, ago, alertsOf, ctxPct, fmtCost, kindOf, modelsFor } from "./probe.js";
-import { CAST, PROPS } from "./cast.js";
+import { CAST, CAST8, PROPS, PROPS8 } from "./cast.js";
 import { SEAT_GAP, SEAT_W, assign, clean, focus, home, layout, lead, loungeHeight, oneLine, paras, parseRefs, prune, refView, refsQuery, restFit, seats, slugOf, span, step, toolChip, wanted } from "./logic.js";
 
 const POLL_MS = 10000;
@@ -19,20 +19,34 @@ const CTX_SHOW = 60;
 const ICON = "mods/agent-info/icons";
 const TEXT_MAX = 1.6; // a seat's text grows with it, up to this
 
-const ART = "mods/agent-board/art";
-
-// The office is a painting on paper, so it has its own colors whatever the theme: the paintings are light, and
-// their soft edges only sit well on the paper they were painted on.
-const PAPER = "#f3e9d2", WALL = "#e4d3ae", WOOD = "#a8794f", SHEET = "#fffaf0";
-const INK = "#4a3528", FADED = "#8a7560";
+// The office is drawn in one of two skins, each with its own pictures and colors whatever the theme. `paint`: a
+// watercolor on paper; the paintings are light, and their soft edges only sit well on the paper they were painted
+// on. `pixel`: the same cast and furniture as 8-bit sprites in a dark room, with square corners.
+// ink / faded: text on the floor; pen / penFaded: text on a sheet (a bubble, the clock); rooms: a Space's patch of
+// floor, washed thin.
+const SKINS = {
+  paint: {
+    label: "水彩", art: "mods/agent-board/art", cast: CAST, props: PROPS, square: false,
+    paper: "#f3e9d2", wall: "#e4d3ae", wood: "#a8794f", sheet: "#fffaf0",
+    ink: "#4a3528", faded: "#8a7560", pen: "#4a3528", penFaded: "#8a7560",
+    rooms: ["#c0504d", "#4f7fa8", "#6f9a5b", "#d9a441", "#8a6fa8", "#3f8f8f"],
+  },
+  pixel: {
+    label: "8-bit", art: "mods/agent-board/art8", cast: CAST8, props: PROPS8, square: true,
+    paper: "#1d2b53", wall: "#5f574f", wood: "#ab5236", sheet: "#fff1e8",
+    ink: "#fff1e8", faded: "#c2c3c7", pen: "#1d2b53", penFaded: "#5f574f",
+    rooms: ["#ff004d", "#29adff", "#00e436", "#ffec27", "#ff77a8", "#ffa300"],
+  },
+};
+const STYLE_KEY = "agent-board.style"; // which skin, kept across restarts
+let skin = SKINS.paint; // the one being drawn: render() sets it first
+const R = (n) => (skin.square ? 0 : n); // a corner's radius in this skin
 const SPRITE = 150; // a character's square in a seat SEAT_W wide
 // The lounge, left to right, each piece's height as a share of the tallest: two on the left, the sofa, three on the right.
 const LOUNGE = [["shelf", 1], ["plant", 0.8], ["lounge", 0.85], ["plant", 0.65], ["stove", 0.9], ["cabinet", 0.7]];
-const wideOf = (pieces) => pieces.reduce((sum, [name, tall]) => sum + tall * PROPS[name] + 0.08, 0); // with a gap each
-const LOUNGE_WIDE = wideOf(LOUNGE) + 0.2;
+const wideOf = (pieces) => pieces.reduce((sum, [name, tall]) => sum + tall * skin.props[name] + 0.08, 0); // with a gap each
 // With people in it the furniture stands at its two ends, and the right end goes first when they need the room.
 const NOOK = [[["shelf", 1], ["lounge", 0.8]], [["plant", 0.65], ["stove", 0.9], ["cabinet", 0.7]]];
-const ROOMS = ["#c0504d", "#4f7fa8", "#6f9a5b", "#d9a441", "#8a6fa8", "#3f8f8f"]; // a Space's patch of floor, washed thin
 const HELPERS_SHOWN = 3;
 
 // sh -c LOOKUP sh <folder> <GraphQL query>: asks GitHub as the account the folder's nearest .envrc names with
@@ -65,7 +79,7 @@ function clock(ms, seconds = true) {
 const seatHeight = (u) => { const k = Math.min(u, TEXT_MAX); return 30 + 100 * k + SPRITE * u; };
 // How full an agent's context is, as a color: plenty left, getting full, nearly out.
 const ctxColor = (pct) => (pct >= CTX_WARN ? "#c0504d" : pct >= CTX_SHOW ? "#d9a441" : "#6f9a5b");
-const prop = (name, tall) => image(`${ART}/${name}.webp`).flex_none().h(tall).w(tall * PROPS[name]);
+const prop = (name, tall) => image(`${skin.art}/${name}.webp`).flex_none().h(tall).w(tall * skin.props[name]);
 // The pose a character is drawn in for an agent's state.
 const poseOf = (who, status) => (status in who.top ? status : "working");
 
@@ -82,7 +96,7 @@ function figure(who, status, u = 1) {
   const size = SPRITE * u;
   const sway = { working: [1.5, 900], blocked: [3, 480], idle: [1, 2600] }[pose];
   return div().relative().flex_none().w(size).h(size)
-    .child(image(`${ART}/${who.id}-${pose}.webp`).absolute().left(0).top(0).w(size).h(size)
+    .child(image(`${skin.art}/${who.id}-${pose}.webp`).absolute().left(0).top(0).w(size).h(size)
       .when(Boolean(sway), (el) => el.loop("top", { from: 0, to: -sway[0] * u, period: sway[1] })));
 }
 
@@ -224,6 +238,12 @@ export default class AgentBoard extends View {
     run("pane.focus", { pane: a.pane });
   }
 
+  // Switches to the other skin. Every copy of the board follows: the choice is shared, and saved.
+  restyle() {
+    const names = Object.keys(SKINS);
+    setShared(STYLE_KEY, names[(names.findIndex((n) => SKINS[n] === skin) + 1) % names.length]);
+  }
+
   // Opens an agent's conversation (or, with null, closes it) with an empty line to type on.
   turnTo(address, cx) {
     this.talk = address;
@@ -277,6 +297,7 @@ export default class AgentBoard extends View {
     const at = list.findIndex((a) => a.address === this.sel);
     const dir = { h: "left", j: "down", k: "up", l: "right", left: "left", down: "down", up: "up", right: "right" }[k];
     if (k === "r") { cx.stop_propagation(); return this.poll(cx); }
+    if (k === "v") { cx.stop_propagation(); return this.restyle(); }
     if (this.talk) {
       // The conversation window: Enter goes to the agent, i starts typing to it, left and right turn to its neighbors.
       cx.stop_propagation();
@@ -305,13 +326,13 @@ export default class AgentBoard extends View {
 
   status(t, a) {
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(t.working).spin(900);
-    if (a.status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
-    if (a.status === "done") return div().flex_none().px(6).h(18).rounded(5).bg(t.done + "26").text_size(10.5).font_semibold().text_color(t.done).flex().items_center().child("Done");
-    return div().size(8).mx(2).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
+    if (a.status === "blocked") return div().flex_none().px(6).h(18).rounded(R(5)).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
+    if (a.status === "done") return div().flex_none().px(6).h(18).rounded(R(5)).bg(t.done + "26").text_size(10.5).font_semibold().text_color(t.done).flex().items_center().child("Done");
+    return div().size(8).mx(2).flex_none().rounded(R(4)).border(1.5).border_color(t.idle ?? t.dim);
   }
 
   tag(t, id, text, { color, tip, icon: name } = {}) {
-    return h_flex().id(id).flex_none().h(18).px(6).gap(4).items_center().rounded(4)
+    return h_flex().id(id).flex_none().h(18).px(6).gap(4).items_center().rounded(R(4))
       .border_1().border_color(color ? `${color}66` : t.border).text_size(10.5).text_color(color ?? t.dim)
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .when(Boolean(name), (el) => el.child(svg(`${ICON}/${name}.svg`).size(10).flex_none()))
@@ -323,12 +344,12 @@ export default class AgentBoard extends View {
     const color = r.state === "open" ? t.ansi2 : r.state === "merged" ? t.ansi5 : r.state === "closed" ? t.muted : t.dim;
     const word = { open: "Open", merged: "Merged", closed: "Closed" }[r.state];
     const tip = [r.kind === "pr" ? "PR" : r.kind === "issue" ? "Issue" : null, `#${r.n}`, r.title, word, r.did].filter(Boolean).join(" · ");
-    return h_flex().id(`ref-${a.address}-${r.n}`).h(19).flex_none().gap(6).items_center().rounded(4).tooltip(tip)
+    return h_flex().id(`ref-${a.address}-${r.n}`).h(19).flex_none().gap(6).items_center().rounded(R(4)).tooltip(tip)
       .when(Boolean(r.url), (el) => el.cursor_pointer().hover((s) => s.bg(t.raised))
         .on_click((_e, cx) => { cx.stop_propagation(); exec("open", [r.url]); }))
       .child(r.kind === "pr"
         ? svg(`${ICON}/pr.svg`).size(11).flex_none().text_color(color)
-        : div().size(8).mx(1.5).flex_none().rounded(4).border(1.5).border_color(color).when(r.state === "closed", (el) => el.bg(color)))
+        : div().size(8).mx(1.5).flex_none().rounded(R(4)).border(1.5).border_color(color).when(r.state === "closed", (el) => el.bg(color)))
       .child(div().flex_none().font_semibold().text_color(color).child(`#${r.n}`))
       .child(div().flex_1().min_w(0).truncate().text_color(r.title ? t.foreground : t.dim).child(r.title ?? r.did ?? ""))
       .when(Boolean(word), (el) => el.child(div().flex_none().text_size(10.5).text_color(color).child(word)))
@@ -371,26 +392,26 @@ export default class AgentBoard extends View {
   // a raised hand pushes it up), then the seat's number, the session title and where it runs.
   seat(t, a, index, now, u) {
     const f = this.facts(t, a);
-    const who = CAST[this.looks.get(a.address) ?? 0];
+    const who = skin.cast[this.looks.get(a.address) ?? 0];
     const on = a.address === this.sel;
     const quiet = a.status === "idle";
     const sub = [f.tab, f.machine].filter(Boolean).join(" · "); // the Space is on the door plate
     const k = Math.min(u, TEXT_MAX);
     const say = 11 * k;
     const size = SPRITE * u, wide = SEAT_W * u - 12;
-    const pic = icon(a.program, 12 * k, FADED);
+    const pic = icon(a.program, 12 * k, skin.faded);
     const small = size * 0.25;
     const extra = f.helpers.length - HELPERS_SHOWN;
-    const badge = () => div().absolute().right(-4).top(-9 * k).w(18 * k).h(18 * k).rounded(9 * k).flex().items_center().justify_center();
+    const badge = () => div().absolute().right(-4).top(-9 * k).w(18 * k).h(18 * k).rounded(R(9 * k)).flex().items_center().justify_center();
     const mark = a.status === "blocked" ? badge().bg(t.blocked).text_size(12 * k).font_bold().text_color("#ffffff").child("!").loop("opacity", { from: 0.5, to: 1, period: 900 })
       : a.status === "done" ? badge().bg(t.done).child(svg(`${ICON}/check.svg`).size(11 * k).text_color("#ffffff"))
-      : quiet ? div().absolute().right(2).top(-15 * k).text_size(11 * k).font_semibold().text_color(FADED).frames(["z", "zZ", "zZz", ""], 700)
+      : quiet ? div().absolute().right(2).top(-15 * k).text_size(11 * k).font_semibold().text_color(skin.faded).frames(["z", "zZ", "zZz", ""], 700)
       : null;
     // No box around a seat: only the selected one is marked, and the one under the pointer.
-    return v_flex().id(`seat-${a.address}`).flex_none().w(SEAT_W * u).py(4).gap(2).items_center().rounded(14)
-      .border_1().border_color(on ? INK + "99" : "#00000000").when(on, (el) => el.bg(INK + "14"))
+    return v_flex().id(`seat-${a.address}`).flex_none().w(SEAT_W * u).py(4).gap(2).items_center().rounded(R(14))
+      .border_1().border_color(on ? skin.ink + "99" : "#00000000").when(on, (el) => el.bg(skin.ink + "14"))
       // Under the conversation window a seat takes no pointer.
-      .when(!this.talk, (el) => el.cursor_pointer().hover((s) => s.bg(INK + "0c"))
+      .when(!this.talk, (el) => el.cursor_pointer().hover((s) => s.bg(skin.ink + "0c"))
         .on_click((_e, cx) => this.turnTo(a.address, cx)))
       .child(div().relative().flex_none().w(wide).h(size + say * 3 + 14 + 12 * k)
         .child(div().absolute().left((wide - size) / 2).bottom(0).child(figure(who, a.status, u)))
@@ -398,49 +419,49 @@ export default class AgentBoard extends View {
         .when(f.helpers.length > 0, (el) => el.child(h_flex().id(`helpers-${a.address}`).absolute().right(0).bottom(0).items_end()
           .tooltip(`${f.helpers.length} 個子代理在工作：${f.helpers.join("、")}`)
           .children(f.helpers.slice(0, HELPERS_SHOWN).map((_name, i) => div().relative().flex_none().w(small * 0.8).h(small)
-            .child(image(`${ART}/helper.webp`).absolute().left(-small * 0.1).top(0).w(small).h(small)
+            .child(image(`${skin.art}/helper.webp`).absolute().left(-small * 0.1).top(0).w(small).h(small)
               .loop("top", { from: 0, to: -1.2 * u, period: 700 + i * 160 }))))
-          .when(extra > 0, (el) => el.child(div().flex_none().pb(small * 0.2).text_size(10 * k).font_semibold().text_color(INK).child(`+${extra}`)))))
+          .when(extra > 0, (el) => el.child(div().flex_none().pb(small * 0.2).text_size(10 * k).font_semibold().text_color(skin.ink).child(`+${extra}`)))))
         .child(div().id(`say-${a.address}`).absolute().left(0).right(0).bottom(size * (1 - who.top[poseOf(who, a.status)]) + 4 * u).tooltip(f.state.text)
-          .child(div().max_h(say * 3 + 8 + (f.tool ? 5 * k : 0)).overflow_hidden().px(7).pt(f.tool ? 3 + 5 * k : 3).pb(3).rounded(12).bg(SHEET)
+          .child(div().max_h(say * 3 + 8 + (f.tool ? 5 * k : 0)).overflow_hidden().px(7).pt(f.tool ? 3 + 5 * k : 3).pb(3).rounded(R(12)).bg(skin.sheet)
             .border_1().border_color(quiet ? "#c9b99a" : f.state.color)
-            .text_center().text_size(say).text_color(quiet ? FADED : INK).child(f.state.text))
+            .text_center().text_size(say).text_color(quiet ? skin.penFaded : skin.pen).child(f.state.text))
           // The tool in use, pinned on the bubble's corner.
-          .when(Boolean(f.tool), (el) => el.child(div().absolute().left(8).top(-8 * k).max_w(wide * 0.8).h(15 * k).px(5 * k).rounded(4).bg(WOOD)
-            .flex().items_center().text_size(9 * k).font_semibold().text_color(SHEET).child(div().truncate().child(f.tool))))
+          .when(Boolean(f.tool), (el) => el.child(div().absolute().left(8).top(-8 * k).max_w(wide * 0.8).h(15 * k).px(5 * k).rounded(R(4)).bg(skin.wood)
+            .flex().items_center().text_size(9 * k).font_semibold().text_color(skin.sheet).child(div().truncate().child(f.tool))))
           .when(Boolean(mark), (el) => el.child(mark))))
       // What it is on now, on up to two lines, always two high so the seats of a row line up.
       .child(div().id(`name-${a.address}`).flex().flex_row().w_full().h(36 * k).flex_none().px(6).gap(5 * k).justify_center().overflow_hidden().tooltip(`${f.title}（${f.about}）`)
-        .when(index < 9, (el) => el.child(div().flex_none().w(15 * k).h(15 * k).mt(1.5 * k).rounded(4).bg(INK + "20")
-          .text_size(9.5 * k).font_semibold().text_color(INK).flex().items_center().justify_center().child(String(index + 1))))
-        .child(div().min_w(0).text_center().text_size(12 * k).font_semibold().text_color(INK).child(f.title)))
-      .child(h_flex().w_full().gap(5).items_center().justify_center().text_size(10.5 * k).text_color(FADED)
+        .when(index < 9, (el) => el.child(div().flex_none().w(15 * k).h(15 * k).mt(1.5 * k).rounded(R(4)).bg(skin.ink + "20")
+          .text_size(9.5 * k).font_semibold().text_color(skin.ink).flex().items_center().justify_center().child(String(index + 1))))
+        .child(div().min_w(0).text_center().text_size(12 * k).font_semibold().text_color(skin.ink).child(f.title)))
+      .child(h_flex().w_full().gap(5).items_center().justify_center().text_size(10.5 * k).text_color(skin.faded)
         .when(Boolean(pic), (el) => el.child(pic))
         .when(Boolean(sub), (el) => el.child(div().min_w(0).truncate().child(sub)))
         .when(a.since != null, (el) => el.child(div().flex_none().child(span(now - a.since)))))
       // How full its context is, like a health bar.
-      .when(f.ctx != null, (el) => el.child(div().id(`ctx-${a.address}`).flex_none().w(wide * 0.5).h(4 * k).mt(2).rounded(2 * k).bg(INK + "22")
+      .when(f.ctx != null, (el) => el.child(div().id(`ctx-${a.address}`).flex_none().w(wide * 0.5).h(4 * k).mt(2).rounded(R(2 * k)).bg(skin.ink + "22")
         .tooltip(`上下文已用 ${f.ctx}%`)
-        .child(div().h_full().w(wide * 0.5 * Math.min(100, f.ctx) / 100).rounded(2 * k).bg(ctxColor(f.ctx)))));
+        .child(div().h_full().w(wide * 0.5 * Math.min(100, f.ctx) / 100).rounded(R(2 * k)).bg(ctxColor(f.ctx)))));
   }
 
   // An idle agent off duty in the lounge: its character with tea, its title and where it belongs. `size` is the
   // picture's side; what it last said is in the tooltip.
   rester(t, a, index, now, size) {
     const f = this.facts(t, a);
-    const who = CAST[this.looks.get(a.address) ?? 0];
+    const who = skin.cast[this.looks.get(a.address) ?? 0];
     const on = a.address === this.sel;
     const text = Math.max(11, Math.min(14, size / 13));
-    return v_flex().id(`seat-${a.address}`).flex_none().w(size * 1.2).items_center().rounded(12).tooltip(`${f.title}：${f.state.text}`)
-      .border_1().border_color(on ? INK + "99" : "#00000000").when(on, (el) => el.bg(INK + "14"))
-      .when(!this.talk, (el) => el.cursor_pointer().hover((s) => s.bg(INK + "0c"))
+    return v_flex().id(`seat-${a.address}`).flex_none().w(size * 1.2).items_center().rounded(R(12)).tooltip(`${f.title}：${f.state.text}`)
+      .border_1().border_color(on ? skin.ink + "99" : "#00000000").when(on, (el) => el.bg(skin.ink + "14"))
+      .when(!this.talk, (el) => el.cursor_pointer().hover((s) => s.bg(skin.ink + "0c"))
         .on_click((_e, cx) => this.turnTo(a.address, cx)))
-      .child(image(`${ART}/${who.id}-rest.webp`).flex_none().w(size).h(size))
+      .child(image(`${skin.art}/${who.id}-rest.webp`).flex_none().w(size).h(size))
       .child(h_flex().w_full().px(3).gap(4).items_center().justify_center()
-        .when(index < 9, (el) => el.child(div().flex_none().w(text * 1.3).h(text * 1.3).rounded(4).bg(INK + "20")
-          .text_size(text * 0.8).font_semibold().text_color(INK).flex().items_center().justify_center().child(String(index + 1))))
-        .child(div().min_w(0).truncate().text_size(text).font_semibold().text_color(INK).child(f.title)))
-      .child(div().w_full().px(3).truncate().text_center().text_size(text * 0.86).text_color(FADED)
+        .when(index < 9, (el) => el.child(div().flex_none().w(text * 1.3).h(text * 1.3).rounded(R(4)).bg(skin.ink + "20")
+          .text_size(text * 0.8).font_semibold().text_color(skin.ink).flex().items_center().justify_center().child(String(index + 1))))
+        .child(div().min_w(0).truncate().text_size(text).font_semibold().text_color(skin.ink).child(f.title)))
+      .child(div().w_full().px(3).truncate().text_center().text_size(text * 0.86).text_color(skin.faded)
         .child([a.space_name, a.since != null ? span(now - a.since) : null].filter(Boolean).join(" · ")));
   }
 
@@ -451,11 +472,11 @@ export default class AgentBoard extends View {
     const pane = `window-${hour >= 6 && hour < 18 ? "day" : "night"}`;
     const each = Math.max(1, Math.min(3, Math.floor((width - tall * 3.4) / (tall * 3))));
     const panes = () => Array.from({ length: each }, () => prop(pane, tall));
-    return h_flex().flex_none().h(h).px(20).items_center().justify_around().bg(WALL).border_b(5).border_color(WOOD)
+    return h_flex().flex_none().h(h).px(20).items_center().justify_around().bg(skin.wall).border_b(5).border_color(skin.wood)
       .children(panes())
       .child(prop("board", tall))
-      .child(div().flex_none().px(tall * 0.14).h(Math.round(tall * 0.36)).rounded(6).bg(SHEET).border(2).border_color(WOOD)
-        .flex().items_center().text_size(Math.round(tall * 0.2)).font_bold().text_color(INK).child(clock(now, false)))
+      .child(div().flex_none().px(tall * 0.14).h(Math.round(tall * 0.36)).rounded(R(6)).bg(skin.sheet).border(2).border_color(skin.wood)
+        .flex().items_center().text_size(Math.round(tall * 0.2)).font_bold().text_color(skin.pen).child(clock(now, false)))
       .child(prop("picture", tall))
       .children(panes());
   }
@@ -484,7 +505,7 @@ export default class AgentBoard extends View {
       .when(ends.length > 0, (el) => el.child(h_flex().flex_none().items_end().gap(h * 0.06).children(ends[0].map(piece))))
       .child(div().flex_1().min_w(0).h_full().flex().flex_row().flex_wrap().items_end().justify_center().gap(4)
         .children(people.slice(0, fit.shown).map((a, i) => this.rester(t, a, first + i, now, fit.size)))
-        .when(hidden > 0, (el) => el.child(div().flex_none().px(8).pb(14).text_size(11).font_semibold().text_color(FADED).child(`還有 ${hidden} 個在休息`))))
+        .when(hidden > 0, (el) => el.child(div().flex_none().px(8).pb(14).text_size(11).font_semibold().text_color(skin.faded).child(`還有 ${hidden} 個在休息`))))
       .when(ends.length > 1, (el) => el.child(h_flex().flex_none().items_end().gap(h * 0.06).children(ends[1].map(piece))));
   }
 
@@ -505,7 +526,7 @@ export default class AgentBoard extends View {
     const who = a.program?.name ?? "Agent";
 
     const said = (mine, name, at, lines, color) => h_flex().flex_none().when(mine, (el) => el.justify_end())
-      .child(v_flex().max_w(Math.round(w * 0.84)).px(10).py(7).gap(2).rounded(10)
+      .child(v_flex().max_w(Math.round(w * 0.84)).px(10).py(7).gap(2).rounded(R(10))
         .bg(mine ? t.accent + "22" : t.surface).border_1().border_color(mine ? t.accent + "66" : t.border)
         .child(h_flex().gap(6).text_size(10.5).text_color(t.dim)
           .child(div().font_semibold().text_color(mine ? t.accent : t.muted).child(name))
@@ -545,11 +566,11 @@ export default class AgentBoard extends View {
       this.talkScroll.scroll_to_item(body.length - 1);
     }
 
-    return v_flex().id("talk").w(w).p(14).gap(10).rounded(12)
+    return v_flex().id("talk").w(w).p(14).gap(10).rounded(R(12))
       .bg(t.popover).border_1().border_color(t.border)
       .on_click((_e, cx) => cx.stop_propagation())
       .child(h_flex().flex_none().gap(12).items_center()
-        .child(div().flex_none().p(4).rounded(12).bg(PAPER).child(figure(CAST[this.looks.get(a.address) ?? 0], a.status, 0.7)))
+        .child(div().flex_none().p(4).rounded(R(12)).bg(skin.paper).child(figure(skin.cast[this.looks.get(a.address) ?? 0], a.status, 0.7)))
         .child(v_flex().flex_1().min_w(0).gap(4)
           .child(div().id("talk-title").truncate().text_size(15).font_bold().tooltip(`${f.title}（${f.about}）`).child(f.title))
           .child(h_flex().gap(7).items_center().text_size(11.5).text_color(t.muted)
@@ -561,7 +582,7 @@ export default class AgentBoard extends View {
             .child(div().flex_1().min_w(0).truncate().child(f.state.text))
             .when(Boolean(f.state.at), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(ago(f.state.at, now))))))
         .child(v_flex().flex_none().gap(6).items_end()
-          .child(div().id("talk-go").px(10).h(26).rounded(6).bg(t.accent).text_color(t.background).font_semibold()
+          .child(div().id("talk-go").px(10).h(26).rounded(R(6)).bg(t.accent).text_color(t.background).font_semibold()
             .flex().items_center().cursor_pointer().tooltip("切到這個 agent 的終端機").child("前往 ⏎")
             .on_click((_e, cx) => { cx.stop_propagation(); this.go(a); }))
           .child(div().text_size(10.5).text_color(t.dim).child("← → 換人 · i 打字 · Esc 返回"))))
@@ -573,9 +594,9 @@ export default class AgentBoard extends View {
       .child(a.status === "blocked"
         ? div().flex_none().text_size(11.5).text_color(t.blocked).child("它正在等你回答終端機裡的問題或確認框，這裡送不進去：按「前往」處理。")
         : h_flex().flex_none().gap(8).items_center()
-          .child(Input.new(this.input).flex_1().h(32).px(10).rounded(8).border_1().border_color(this.typing ? t.accent : t.border)
+          .child(Input.new(this.input).flex_1().h(32).px(10).rounded(R(8)).border_1().border_color(this.typing ? t.accent : t.border)
             .bg(t.background).text_size(12.5).text_color(t.foreground))
-          .child(div().id("talk-send").flex_none().px(12).h(28).rounded(6).bg(t.raised).text_color(t.foreground).font_semibold()
+          .child(div().id("talk-send").flex_none().px(12).h(28).rounded(R(6)).bg(t.raised).text_color(t.foreground).font_semibold()
             .flex().items_center().cursor_pointer().hover((s) => s.bg(t.hover)).child(this.sending ? "送出中…" : "送出")
             .on_click((_e, cx) => { cx.stop_propagation(); this.say(cx); })))
       .when(Boolean(this.note), (el) => el.child(div().flex_none().text_size(11).text_color(this.note.ok ? t.done : t.blocked).child(this.note.text)))
@@ -591,13 +612,14 @@ export default class AgentBoard extends View {
   render(cx) {
     const t = theme();
     const now = Date.now();
+    skin = SKINS[shared(STYLE_KEY)] ?? SKINS.paint;
     // Whoever has work or news sits at a desk; the idle are in the lounge. Keys and numbers go desks first.
     const everyone = seats(agents());
     const working = everyone.filter((a) => a.status !== "idle"), resting = everyone.filter((a) => a.status === "idle");
     const list = [...working, ...resting];
     // A room is a Space by its name: the same project's Spaces on several machines share one.
     const spaces = [...new Set(everyone.map((a) => a.space_name ?? ""))];
-    this.looks = assign(this.looks, everyone.map((a) => a.address), CAST.length);
+    this.looks = assign(this.looks, everyone.map((a) => a.address), skin.cast.length);
     if (!list.some((a) => a.address === this.sel)) this.sel = (list.find((a) => a.focused) ?? list[0])?.address ?? null;
     const open = this.talk ? list.find((a) => a.address === this.talk) ?? null : null;
     if (!open) this.talk = null;
@@ -614,14 +636,14 @@ export default class AgentBoard extends View {
     const { cols, scale } = layout(working.length, floorW, deskH);
     const rowCount = Math.ceil(working.length / cols);
     const rowsH = rowCount * seatHeight(scale) + Math.max(0, rowCount - 1) * SEAT_GAP;
-    const loungeH = nookH ? 0 : loungeHeight(floorW, deskH - rowsH, LOUNGE_WIDE);
+    const loungeH = nookH ? 0 : loungeHeight(floorW, deskH - rowsH, wideOf(LOUNGE) + 0.2);
     // What neither the desks nor the lounge take spreads the rows apart, as aisles, and the seats of a row a little.
     const aisle = Math.max(0, Math.floor((deskH - rowsH - (loungeH ? loungeH + 12 : 0)) / (rowCount + 1)));
     const between = SEAT_GAP + Math.max(0, Math.min(SEAT_W * scale * 0.25, (floorW - cols * SEAT_W * scale - (cols - 1) * SEAT_GAP) / (cols + 1)));
     const n = { blocked: 0, done: 0, working: 0, idle: 0 };
     for (const a of list) if (a.status in n) n[a.status]++;
 
-    const count = (id, text, color) => div().id(id).flex_none().px(7).h(19).rounded(5).bg(color + "26").text_size(11).font_semibold().text_color(color).flex().items_center().child(text);
+    const count = (id, text, color) => div().id(id).flex_none().px(7).h(19).rounded(R(5)).bg(color + "26").text_size(11).font_semibold().text_color(color).flex().items_center().child(text);
     const head = h_flex().flex_none().h(26).gap(8).items_center()
       .child(div().text_size(15).font_bold().child("Agent Office"))
       .child(div().text_size(11.5).text_color(t.dim).child(`${list.length} 個 agent`))
@@ -630,9 +652,14 @@ export default class AgentBoard extends View {
       .when(n.working > 0, (el) => el.child(count("n-working", `${n.working} 工作中`, t.working)))
       .when(n.idle > 0, (el) => el.child(count("n-idle", `${n.idle} 休息中`, t.dim)))
       .child(div().flex_1())
-      .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child("點人或 Enter 看對話 · hjkl 移動 · 1-9 直接前往 · r 更新 · Esc 關閉"))
+      .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child("點人或 Enter 看對話 · hjkl 移動 · 1-9 直接前往 · r 更新 · v 換風格 · Esc 關閉"))
       .child(div().text_size(10.5).text_color(t.dim).child(this.at ? `更新 ${clock(this.at)}` : "讀取中…"))
-      .child(div().id("board-refresh").flex_none().p(4).rounded(5).text_color(t.dim).cursor_pointer()
+      .child(div().id("board-style").flex_none().px(7).h(19).rounded(R(5)).border_1().border_color(t.border).text_size(11).text_color(t.muted)
+        .flex().items_center().cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .tooltip(`風格：${skin.label}。點一下換成${Object.values(SKINS).find((s) => s !== skin).label}（v）`)
+        .on_click(() => this.restyle())
+        .child(skin.label))
+      .child(div().id("board-refresh").flex_none().p(4).rounded(R(5)).text_color(t.dim).cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("重新讀取")
         .on_click((_e, cx) => this.poll(cx))
         .child(svg(`${ICON}/refresh.svg`).size(13)));
@@ -655,17 +682,17 @@ export default class AgentBoard extends View {
     const desks = div().absolute().left(0).right(0).top(0).bottom(nookH ? nookH + 12 : 0).overflow_hidden().child(v_flex().id("board-grid").size_full()
       .pt(12 + aisle).gap(SEAT_GAP + aisle).pr(6).items_center().overflow_y_scrollbar().track_scroll(this.scroll)
       .children(rows.map((bands) => div().flex().flex_row().flex_none().gap(between).w(cols * SEAT_W * scale + (cols - 1) * between)
-        .children(bands.map((b) => h_flex().relative().flex_none().gap(between).rounded(18).bg(ROOMS[spaces.indexOf(b.name) % ROOMS.length] + "1e")
+        .children(bands.map((b) => h_flex().relative().flex_none().gap(between).rounded(R(18)).bg(skin.rooms[spaces.indexOf(b.name) % skin.rooms.length] + "1e")
           .children(b.seats)
-          .when(b.plate && Boolean(b.name), (el) => el.child(div().absolute().left(12).top(-9).h(18).px(8).rounded(5).bg(WOOD)
-            .border_1().border_color(INK + "66").flex().items_center().text_size(10.5).font_semibold().text_color(SHEET).child(b.name))))))));
-    const room = v_flex().flex_1().min_h(0).rounded(10).overflow_hidden().bg(PAPER).border_1().border_color(t.border)
+          .when(b.plate && Boolean(b.name), (el) => el.child(div().absolute().left(12).top(-9).h(18).px(8).rounded(R(5)).bg(skin.wood)
+            .border_1().border_color(skin.ink + "66").flex().items_center().text_size(10.5).font_semibold().text_color(skin.sheet).child(b.name))))))));
+    const room = v_flex().flex_1().min_h(0).rounded(R(10)).overflow_hidden().bg(skin.paper).border_1().border_color(t.border)
       .child(this.wall(wallH, floorW, now))
       .child(div().relative().flex_1().min_h(0)
         .when(loungeH > 0, (el) => el.child(this.lounge(loungeH)))
         .when(nookH > 0, (el) => el.child(this.nook(t, resting, working.length, now, floorW, nookH)))
         .when(working.length > 0, (el) => el.child(desks))
-        .when(!list.length, (el) => el.child(div().p(16).text_color(FADED).child("還沒有 agent 回報狀態。"))));
+        .when(!list.length, (el) => el.child(div().p(16).text_color(skin.faded).child("還沒有 agent 回報狀態。"))));
 
     return v_flex().id("agent-board").relative().track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx, list, cols, working.length))
@@ -678,7 +705,7 @@ export default class AgentBoard extends View {
       .size_full().p(14).gap(10).bg(t.popover).text_color(t.foreground).text_size(12.5)
       .child(head)
       .child(room)
-      .when(Boolean(open), (el) => el.child(div().id("talk-scrim").absolute().inset_0().rounded(10).bg("#000000a0")
+      .when(Boolean(open), (el) => el.child(div().id("talk-scrim").absolute().inset_0().rounded(R(10)).bg("#000000a0")
         .flex().items_center().justify_center()
         .on_click((_e, cx) => this.turnTo(null, cx))
         .child(this.conversation(t, open, now, width, height))));

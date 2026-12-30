@@ -4,6 +4,7 @@ their measurements as JSON (what mods/agent-board/cast.js holds).
 
     python3 -m venv /tmp/v && /tmp/v/bin/pip install pillow numpy scipy
     /tmp/v/bin/python scripts/agent-board-sprites.py <sheets> mods/agent-board/art > measurements.json
+    /tmp/v/bin/python scripts/agent-board-sprites.py <pixel sheets> mods/agent-board/art8 pixel > measurements8.json
 
 <sheets> holds image-model output on a pure white background:
   c01.png, c02.png, ...  one character each as a 2x2 sheet: typing (top left), an arm raised for help (top right),
@@ -19,6 +20,13 @@ their measurements as JSON (what mods/agent-board/cast.js holds).
 The style line every sheet was asked for: "Soft hand-painted watercolor and gouache illustration in a gentle
 Ghibli-inspired storybook style: warm brown pencil outlines, muted natural colors, simple kind faces with small dark
 eyes and rosy cheeks, visible paper grain." The characters are original; none is taken from a film.
+
+The 8-bit set (art8/) is the same sheets redrawn by the model, each one given as the picture to repeat: "Redraw this
+exact image as retro 8-bit pixel art, like a sprite sheet from a late-1980s console game: big chunky square pixels, a
+small limited palette of flat bright colors, a dark one-pixel outline around every shape, no gradients, no
+anti-aliasing, no dithering, no soft shading, no paper texture. Keep everything else the same ... Pure flat white
+background everywhere." With `pixel` as the third argument they are cut with hard edges: no soft rim, no smoothing
+when resized, each picture brought down to 32 colors and saved without loss.
 """
 import json
 import sys
@@ -32,6 +40,11 @@ STATES = ["working", "blocked", "done", "idle"]  # top left, top right, bottom l
 PROPS = {"propsA": ["shelf", "plant", "stove", "cabinet"], "propsB": ["lounge"], "propsC": ["window-day", "window-night", "board", "picture"]}
 SPRITE = 512  # a character's square, its desk on the bottom edge
 PROP = 640  # a prop's longer side
+PIXEL = False  # the 8-bit set: hard edges
+
+
+def resized(img, size):
+    return img.resize(size, Image.NEAREST if PIXEL else Image.LANCZOS)
 
 
 def cut_out(path, holes=False):
@@ -55,6 +68,8 @@ def cut_out(path, holes=False):
     alpha[rim] = np.clip((255.0 - low[rim]) / 48.0, 0.0, 1.0)
     a = np.maximum(alpha, 0.05)[..., None]
     c = np.where(rim[..., None], np.clip((c - 255.0 * (1.0 - a)) / a, 0, 255), c)
+    if PIXEL:
+        alpha = (alpha >= 0.5).astype(np.float32)
     return np.dstack([c, alpha * 255.0]).astype(np.uint8)
 
 
@@ -87,7 +102,25 @@ def box(rgba):
 
 
 def save(img, path):
-    img.save(path, "WEBP", quality=86, method=6)
+    if PIXEL:
+        flat = img.convert("RGB").quantize(32, dither=Image.Dither.NONE).convert("RGBA")
+        flat.putalpha(img.getchannel("A"))
+        flat.save(path, "WEBP", lossless=True, method=6)
+    else:
+        img.save(path, "WEBP", quality=86, method=6)
+
+
+def unstrung(rgba):
+    """A hung piece of the 8-bit set without the white between its frame and the string it hangs by: white patches
+    in its top fifth. (The painted set clears every enclosed white patch instead, which here would take the clouds
+    out of the window.)"""
+    out = rgba.copy()
+    labels, n = ndi.label((rgba[..., 3] > 0) & (rgba[..., :3].min(axis=2) >= 251))
+    for i, where in enumerate(ndi.find_objects(labels), start=1):
+        part = labels[where] == i
+        if part.sum() >= rgba.shape[0] * rgba.shape[1] * 0.002 and (where[0].start + where[0].stop) / 2 < rgba.shape[0] * 0.2:
+            out[where][part] = 0
+    return out
 
 
 def alone(path, size):
@@ -96,13 +129,15 @@ def alone(path, size):
     x0, y0, x1, y1 = box(rgba)
     img = Image.fromarray(rgba[y0:y1, x0:x1], "RGBA")
     k = size / max(img.size)
-    img = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
+    img = resized(img, (max(1, round(img.width * k)), max(1, round(img.height * k))))
     canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     canvas.paste(img, ((size - img.width) // 2, size - img.height))
     return canvas
 
 
-def main(src, dst):
+def main(src, dst, style="paint"):
+    global PIXEL
+    PIXEL = style == "pixel"
     src, dst = Path(src), Path(dst)
     dst.mkdir(parents=True, exist_ok=True)
     cast, props = {}, {}
@@ -114,7 +149,7 @@ def main(src, dst):
         tops = {}
         for state, pose, (x0, y0, x1, y1) in zip(STATES, poses, boxes):
             img = Image.fromarray(pose[y0:y1, x0:x1], "RGBA")
-            img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
+            img = resized(img, (max(1, round(img.width * scale)), max(1, round(img.height * scale))))
             # Centered on the desk (the bottom rows), standing on the bottom edge.
             desk = np.nonzero(np.asarray(img)[int(img.height * 0.86):, :, 3].max(axis=0) > 8)[0]
             center = (desk.min() + desk.max() + 1) / 2 if len(desk) else img.width / 2
@@ -133,15 +168,16 @@ def main(src, dst):
         if not sheet.exists():
             continue
         grid = (2, 2) if len(names) == 4 else (1, 1)
-        for prop, piece in zip(names, pieces(cut_out(sheet, holes=True), grid)):
+        for prop, piece in zip(names, pieces(cut_out(sheet, holes=not PIXEL), grid)):
             x0, y0, x1, y1 = box(piece)
-            img = Image.fromarray(piece[y0:y1, x0:x1], "RGBA")
+            piece = piece[y0:y1, x0:x1]
+            img = Image.fromarray(unstrung(piece) if PIXEL and name == "propsC" else piece, "RGBA")
             k = PROP / max(img.size)
-            img = img.resize((round(img.width * k), round(img.height * k)), Image.LANCZOS)
+            img = resized(img, (round(img.width * k), round(img.height * k)))
             save(img, dst / f"{prop}.webp")
             props[prop] = round(img.width / img.height, 3)
     json.dump({"cast": cast, "props": props}, sys.stdout, indent=1)
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:3])
+    main(*sys.argv[1:4])
