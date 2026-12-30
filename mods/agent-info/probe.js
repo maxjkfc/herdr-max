@@ -85,6 +85,8 @@ def said($ts): if (.prompt // "") == "" then . else
   | reduce ([.prompt | match("(?<![A-Za-z0-9_&/#])#([0-9]{1,7})(?![A-Za-z0-9_])"; "g") | .captures[0].string] | .[]) as $n (.; ref($n; null; "ask"; null; $ts))
   | (.prompt | clip(240)) as $t
   | if (.asks // [])[-1].text == $t then . else .asks = ((.asks // []) + [{text: $t, at: $ts}])[-5:] end end;
+# The agent's latest text, also kept as the answer to the instruction it follows.
+def answer($t): .reply = ($t | clip(1500)) | if ((.asks // []) | length) > 0 then .asks[-1].reply = ($t | clip(700)) else . end;
 
 # omp writes its own usage and cost on every reply and side call (titles, auto-thinking).
 def use($u): if $u == null then . else
@@ -104,7 +106,7 @@ def omp($e):
         | .model = (($m.provider // "") + "/" + ($m.model // ""))
         | .ctx = (($m.usage.input // 0) + ($m.usage.cacheRead // 0) + ($m.usage.cacheWrite // 0) + ($m.usage.output // 0))
         | .error = (if $m.errorMessage then ($m.errorMessage | tostring | clip(300)) else null end)
-        | (($m.content | txt) as $t | if $t != "" then .reply = ($t | clip(1500)) else . end)
+        | (($m.content | txt) as $t | if $t != "" then answer($t) else . end)
         | reduce ($m.content // [] | if type == "array" then .[] else empty end | select(.type == "toolCall")) as $c (.;
             ($c.arguments // {}) as $a
             | if $c.name == "write" then touched($a.path)
@@ -154,7 +156,7 @@ def claude($e):
               (if $models[$m.model // ""].cost == null then null else (.cost // 0) - ($c0 // 0) end); false; .last)
         end)
       | reduce ($m.content // [] | if type == "array" then .[] else empty end) as $c (.;
-          if $c.type == "text" and ($c.text // "") != "" then .reply = ($c.text | clip(1500))
+          if $c.type == "text" and ($c.text // "") != "" then answer($c.text)
           elif $c.type == "tool_use" then ($c.input // {}) as $in
             | .doing = {tool: $c.name, at: $e.timestamp,
                 intent: ($in | (.description // .file_path // .pattern // .command // .prompt // .url // "") | tostring | clip(160))}
@@ -207,10 +209,10 @@ def codex($e): $e.payload as $p
       | (if $p.rate_limits then .limits = ($p.rate_limits | {primary, secondary}) else . end)
     elif $e.type == "event_msg" and $p.type == "task_started" then .busy = true | .prompts += 1
     elif $e.type == "event_msg" and $p.type == "task_complete" then .busy = false
-      | (if ($p.last_agent_message // "") != "" then .reply = ($p.last_agent_message | clip(1500)) else . end)
+      | (if ($p.last_agent_message // "") != "" then answer($p.last_agent_message) else . end)
     elif $e.type == "event_msg" and $p.type == "item_completed" then ($p.item // {}) as $i
       | if $i.type == "UserMessage" then (($i.content | txt) as $t | .prompt = ($t | clip(1500)) | .promptAt = $e.timestamp | said($e.timestamp) | (if .task == null then .task = ($t | clip(1500)) else . end))
-        elif $i.type == "AgentMessage" then (($i.content | txt) as $t | if $t != "" then .reply = ($t | clip(1500)) else . end)
+        elif $i.type == "AgentMessage" then (($i.content | txt) as $t | if $t != "" then answer($t) else . end)
         elif $i.type == "CommandExecution" then ($i.aggregated_output // "" | tostring) as $out
           | .doing = {tool: "shell", intent: ($i.command | tostring | clip(160)), at: $e.timestamp}
           | toolres(($i.exit_code // 0) != 0; "shell"; $out)

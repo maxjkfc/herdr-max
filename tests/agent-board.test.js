@@ -1,15 +1,54 @@
 import { describe, expect, test } from "bun:test";
-import { FRESH_MS, SETTLED_MS, clean, lead, move, order, parseRefs, prune, refView, refsQuery, slugOf, span, wanted } from "../mods/agent-board/logic.js";
+import { FRESH_MS, SETTLED_MS, assign, clean, layout, lead, look, move, paras, parseRefs, prune, refView, refsQuery, seats, slugOf, span, wanted } from "../mods/agent-board/logic.js";
 
-test("order: needs you, done, working, idle; the most recent first within a state", () => {
+test("seats: by Space, then by terminal number; a state change moves nobody", () => {
   const list = [
-    { address: "idle", status: "idle", seq: 9 },
-    { address: "work-old", status: "working", seq: 1 },
-    { address: "done", status: "done", seq: 2 },
-    { address: "work-new", status: "working", seq: 5 },
-    { address: "blocked", status: "blocked", seq: 0 },
+    { address: "t12", space_name: "wp-ops", status: "idle" },
+    { address: "ody/t3", space_name: "wp-ops", status: "working" },
+    { address: "t7", space_name: "herdr-max", status: "idle" },
+    { address: "t2", space_name: "wp-ops", status: "blocked" },
   ];
-  expect(order(list).map((a) => a.address)).toEqual(["blocked", "done", "work-new", "work-old", "idle"]);
+  const before = seats(list).map((a) => a.address);
+  expect(before).toEqual(["t7", "ody/t3", "t2", "t12"]);
+  expect(seats(list.map((a) => ({ ...a, status: "done" }))).map((a) => a.address)).toEqual(before);
+});
+
+describe("assign", () => {
+  const many = Array.from({ length: 60 }, (_, i) => (i % 2 ? `ody/t${i}` : `t${i}`));
+  const main = (n) => { const k = look(n); return `${k.style}/${k.hair}/${k.shirt}`; };
+  test("no two agents share hair style, hair color and shirt", () => {
+    expect(new Set([...assign(new Map(), many).values()].map(main)).size).toBe(many.length);
+  });
+  test("an agent keeps its character when others come and go", () => {
+    const first = assign(new Map(), many.slice(0, 30));
+    const later = assign(first, [...many.slice(40), ...many.slice(0, 30)]);
+    for (const a of many.slice(0, 30)) expect(later.get(a)).toBe(first.get(a));
+    expect(assign(new Map(), ["t7"]).get("t7")).toBe(assign(new Map(), ["t7"]).get("t7"));
+  });
+});
+
+test("paras: plain lines without blanks or Markdown marks, cut with an ellipsis", () => {
+  expect(paras("## 結果\n\n- **已合併** `main`\n\n  下一段")).toEqual(["結果", "- 已合併 main", "下一段"]);
+  expect(paras("a\nb\nc\nd", 2)).toEqual(["a", "b", "…"]);
+  expect(paras("| 項目 | 現況 |\n|---|:--|\n| WAF 規則 | 沒有 |\n- 不是表格 | 的一行")).toEqual(["項目 · 現況", "WAF 規則 · 沒有", "- 不是表格 | 的一行"]);
+  expect(paras(null)).toEqual([]);
+});
+
+describe("layout", () => {
+  test("a few agents in a big room are drawn large, in full rows", () => {
+    expect(layout(10, 2300, 1700)).toEqual({ cols: 5, scale: 2.5 });
+    expect(layout(1, 2300, 1700)).toEqual({ cols: 1, scale: 2.5 });
+  });
+  test("the room's height limits the size; of equal sizes the rows without empty places win", () => {
+    // 3, 4 or 5 columns all make two rows of the same height: 3 + 3 rather than 5 + 1.
+    const { cols, scale } = layout(6, 1200, 500);
+    expect(cols).toBe(3);
+    expect(scale).toBeCloseTo((500 - 10) / (2 * 204));
+  });
+  test("too many for the room: full-size seats, as many columns as fit, and the floor scrolls", () => {
+    expect(layout(40, 800, 500)).toEqual({ cols: 4, scale: 1 });
+    expect(layout(3, 100, 100)).toEqual({ cols: 1, scale: 1 });
+  });
 });
 
 describe("move", () => {

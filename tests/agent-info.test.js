@@ -279,6 +279,21 @@ test("omp: the last instructions in order, a repeat kept once", () => {
   expect(one("omp", refsFile).asks.map((q) => q.text)).toEqual(["先看#12跟 https://github.com/o/r/issues/7，step#3 與 abc#4 不算", "再開一張"]);
 });
 
+test("omp: each instruction keeps the last text the agent answered it with", () => {
+  const file = join(root, "talk.jsonl");
+  writeFileSync(file, jsonl(
+    reply("2026-01-01T00:00:00Z", [{ type: "text", text: "before any instruction" }], usage(1, 0)),
+    ask("2026-01-01T00:00:01Z", "first"),
+    reply("2026-01-01T00:00:02Z", [{ type: "text", text: "looking" }], usage(1, 0)),
+    reply("2026-01-01T00:00:03Z", [{ type: "toolCall", name: "bash" }], usage(1, 0)),
+    reply("2026-01-01T00:00:04Z", [{ type: "text", text: "first done" }], usage(1, 0)),
+    ask("2026-01-01T00:00:05Z", "second"),
+  ));
+  const s = one("omp", file);
+  expect(s.asks).toEqual([{ text: "first", at: "2026-01-01T00:00:01Z", reply: "first done" }, { text: "second", at: "2026-01-01T00:00:05Z" }]);
+  expect(s.reply).toBe("first done");
+});
+
 test("Claude: refs from Bash commands and from what gh create printed", () => {
   const file = join(root, "claude-refs.jsonl");
   const use = (id, command) => ({ type: "assistant", sessionId: "s", message: { id, model: "m", usage: {}, content: [{ type: "tool_use", id: `tu-${id}`, name: "Bash", input: { command } }] } });
