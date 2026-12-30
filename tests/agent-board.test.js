@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { FRESH_MS, SETTLED_MS, assign, clean, layout, lead, look, move, paras, parseRefs, prune, refView, refsQuery, seats, slugOf, span, wanted } from "../mods/agent-board/logic.js";
+import { FRESH_MS, SETTLED_MS, assign, clean, layout, lead, look, loungeHeight, move, paras, parseRefs, prune, refView, refsQuery, seats, slugOf, span, wanted } from "../mods/agent-board/logic.js";
 
 test("seats: by Space, then by terminal number; a state change moves nobody", () => {
   const list = [
@@ -49,6 +49,14 @@ describe("layout", () => {
     expect(layout(40, 800, 500)).toEqual({ cols: 4, scale: 1 });
     expect(layout(3, 100, 100)).toEqual({ cols: 1, scale: 1 });
   });
+});
+
+test("loungeHeight: the spare height below the desks, capped, narrower rooms get less, too little gets none", () => {
+  expect(loungeHeight(2300, 700)).toBe(280);
+  expect(loungeHeight(2300, 150)).toBe(138);
+  expect(loungeHeight(700, 700)).toBe(120);
+  expect(loungeHeight(2300, 90)).toBe(0);
+  expect(loungeHeight(400, 700)).toBe(0);
 });
 
 describe("move", () => {

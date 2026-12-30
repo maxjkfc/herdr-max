@@ -1,12 +1,14 @@
 // Every agent on one screen, as an office: each agent is a character at a desk with what it is doing now above its
 // head, and one that needs you raises its hand. A click opens what you and it said to each other, its tasks and the
 // issues and PRs its session worked with. Opens as a dialog (Ctrl+A → B, or the board button in the Agents header).
+// The pictures are in art/, drawn like a hand-inked storybook (soft shapes, brown outlines, muted colors): heads and
+// hair as one-color shapes tinted here with their outlines beside them (-line), faces and furniture in their own colors.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, closeOverlay, exec, hc, props, run, settings, theme, window } from "herdr";
 import { JQ_BOARD, JQ_STEP, SUMMARY, CTX_WARN, ago, alertsOf, ctxPct, fmtCost, kindOf, modelsFor } from "./probe.js";
-import { SEAT_GAP, SEAT_W, assign, clean, home, layout, lead, look, move, oneLine, paras, parseRefs, prune, refView, refsQuery, seats, slugOf, span, wanted } from "./logic.js";
+import { SEAT_GAP, SEAT_W, assign, clean, home, layout, lead, look, loungeHeight, move, oneLine, paras, parseRefs, prune, refView, refsQuery, seats, slugOf, span, wanted } from "./logic.js";
 
 const POLL_MS = 10000;
 const RETRY_MS = 5 * 60000; // a GitHub lookup that failed is not tried again sooner
@@ -15,11 +17,18 @@ const CTX_SHOW = 60;
 const ICON = "mods/agent-info/icons";
 const TEXT_MAX = 1.6; // a seat's text grows with it, up to this
 
-// A character's own colors; its shirt comes from the theme.
-const SKIN = ["#f4d2b5", "#e3b28a", "#c08a5f", "#8a5a3c"];
-const HAIR = ["#23232b", "#4e3423", "#8c5a2b", "#d2a94f", "#a8432f", "#9a9aa6"];
-const INK = "#1b1b22";
-const FIG_W = 120, FIG_H = 102;
+const ART = "mods/agent-board/art";
+
+// The office is a picture, so it has its own colors: only its walls, floor and writing follow the theme.
+const INK = "#4a3528"; // every outline
+const SKIN = ["#fbe3cf", "#f2cfae", "#dba77f", "#a9744f"];
+const HAIR = ["#2d2622", "#5b3a26", "#8a5a34", "#c98f4e", "#a5492f", "#6f7a86"];
+const SHIRT = ["#c0504d", "#d9a441", "#6f9a5b", "#4f7fa8", "#e8dcc0", "#8a6fa8"];
+// [behind the head, on it, ears show]: a bob, pigtails, short, long with a parting, a ponytail, curls.
+const STYLE = [[null, "bob", false], ["tails", "cap", false], [null, "short", true], ["long", "part", false], ["pony", "swoop", true], [null, "curly", false]];
+const EXTRA = ["glasses", "bow", "hat"];
+const WOOD = "#c79a6b", WOOD_DARK = "#a8794f", CHAIR = "#6b5a4c", PAPER = "#f6f1e3", LID = "#e8dcc0";
+const FIG_W = 120, FIG_H = 108;
 
 // sh -c LOOKUP sh <folder> <GraphQL query>: asks GitHub as the account the folder's nearest .envrc names with
 // "gh auth token --user NAME" (git-remote's convention), else as gh's active one. Prints gh's JSON, or nothing.
@@ -40,7 +49,15 @@ gh api graphql -f query="$2" 2>/dev/null
 exit 0`;
 
 const machineOf = (address) => (address.includes("/") ? address.split("/")[0] : null);
-const clock = (ms) => new Date(ms).toLocaleTimeString("zh-TW", { hour12: false });
+const two = (n) => String(n).padStart(2, "0");
+/** "17:46:05", or "17:46" without `seconds`. */
+function clock(ms, seconds = true) {
+  const d = new Date(ms);
+  return `${two(d.getHours())}:${two(d.getMinutes())}${seconds ? `:${two(d.getSeconds())}` : ""}`;
+}
+
+// How tall seat() draws a seat at scale `u`: the bubble, the character and two lines of text.
+const seatHeight = (u) => { const k = Math.min(u, TEXT_MAX); return 26 + 66 * k + FIG_H * u; };
 
 // The agent's icon from the app's program table: a one-color glyph or a picture.
 function icon(p, size, color) {
@@ -48,61 +65,67 @@ function icon(p, size, color) {
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
 }
 
-// Character `n` at its desk, drawn from boxes at scale `u`: it nods while working, raises a waving hand when it
-// needs you, holds up a check when it has finished, and sleeps when idle. Its laptop carries the agent's icon.
-function figure(t, a, n, u = 1) {
+// Character `n` at its desk at scale `u`, on a 120 × 100 canvas under the bubble's tail: it types and nods while
+// working, raises a waving hand when it needs you, holds up a check when it has finished, and sleeps when idle.
+// Its laptop carries the agent's icon; `plate` is the number on its desk.
+function figure(t, a, n, u = 1, plate = null) {
   const at = (x, y, w, h) => div().absolute().left(x * u).top(y * u).w(w * u).h(h * u);
-  const box = (x, y, w, h, r, color) => at(x, y, w, h).rounded(r * u).bg(color);
-  const dome = (x, y, w, h, color) => at(x, y, w, h).rounded_tl(14 * u).rounded_tr(14 * u).rounded_bl(4 * u).rounded_br(4 * u).bg(color);
+  const box = (x, y, w, h, r, color) => at(x, y, w, h).rounded(r * u).bg(color).border(1.2 * u).border_color(INK);
+  const dot = (cx, cy, r, color) => box(cx - r, cy - r, 2 * r, 2 * r, r, color);
+  // The head's pictures share one 64 × 64 box, and a tinted shape is followed by its outline.
+  const onHead = (el) => el.absolute().left(28 * u).top(0).w(64 * u).h(64 * u);
+  const shape = (name, color) => [onHead(svg(`${ART}/${name}.svg`)).text_color(color), onHead(image(`${ART}/${name}-line.svg`))];
   const k = look(n);
-  const skin = SKIN[k.skin], hair = HAIR[k.hair];
-  const shirts = [t.ansi1, t.ansi2, t.ansi3, t.ansi4, t.ansi5, t.ansi6];
-  const shirt = shirts[k.shirt] ?? t.accent;
+  const skin = SKIN[k.skin], hair = HAIR[k.hair], shirt = SHIRT[k.shirt];
+  const [behind, front, ears] = STYLE[k.style];
   const st = a.status;
-  const behind = k.style === 1 ? [box(40, 20, 7, 32, 3, hair), box(73, 20, 7, 32, 3, hair)] : [];
-  const top = [
-    [dome(43, 14, 34, 14, hair)],
-    [dome(43, 14, 34, 14, hair)],
-    [box(47, 9, 7, 10, 3, hair), box(56.5, 7, 7, 12, 3, hair), box(66, 9, 7, 10, 3, hair), dome(43, 15, 34, 10, hair)],
-    [box(53, 4, 14, 14, 7, hair), dome(43, 14, 34, 14, hair)],
-    [dome(44, 16, 32, 7, hair), box(41, 12, 38, 5, 3, t.muted), box(38, 27, 8, 14, 3, t.muted), box(74, 27, 8, 14, 3, t.muted)],
-    [dome(43, 12, 34, 13, shirts[(k.shirt + 3) % 6] ?? t.accent), box(38, 23, 44, 4, 2, shirts[(k.shirt + 3) % 6] ?? t.accent)],
-  ][k.style];
-  const eyes = st === "idle" ? [box(50, 34, 6, 1.5, 1, INK), box(64, 34, 6, 1.5, 1, INK)] : [box(51, 31, 4, 4, 2, INK), box(65, 31, 4, 4, 2, INK)];
-  const glasses = k.glasses ? [
-    at(47, 27, 12, 11).rounded(4 * u).border(1.5 * u).border_color(INK),
-    at(61, 27, 12, 11).rounded(4 * u).border(1.5 * u).border_color(INK),
-    box(58.5, 32, 3, 1.5, 0, INK),
-  ] : [];
-  const mouth = st === "blocked" ? box(57, 41, 6, 6, 3, INK)
-    : st === "done" ? at(55, 41, 10, 5).rounded_bl(5 * u).rounded_br(5 * u).bg(INK)
-    : box(57, 42, 6, 1.5, 1, INK);
-  const head = at(0, 0, FIG_W, 60)
-    .when(st === "working", (el) => el.loop("top", { from: 0, to: 2 * u, period: 900 }))
-    .children([...behind, box(44, 18, 32, 32, 13, skin), ...top, ...eyes, ...glasses, mouth]);
-  const pic = icon(a.program, 15 * u, st === "working" ? t.working : t.muted);
+  const busy = st === "working";
+  const pic = icon(a.program, 13 * u, INK);
 
-  return div().relative().flex_none().w(FIG_W * u).h(FIG_H * u).when(st === "idle", (el) => el.opacity(0.6))
-    .child(box(62, 0, 5, 5, 2.5, t.raised))
-    .child(box(59, 6, 3, 3, 1.5, t.raised))
+  const head = at(0, 0, FIG_W, 66)
+    .when(busy, (el) => el.loop("top", { from: 0, to: 1.5 * u, period: 900 }))
+    .when(ears, (el) => el.child(dot(37.5, 37, 4.2, skin)).child(dot(82.5, 37, 4.2, skin)))
+    .child(onHead(svg(`${ART}/head.svg`)).text_color(skin))
+    .child(onHead(image(`${ART}/face-${st in { working: 1, blocked: 1, done: 1, idle: 1 } ? st : "working"}.svg`)))
+    .children(shape(`hair-${front}`, hair))
+    .when(Boolean(EXTRA[k.extra]), (el) => el.child(onHead(image(`${ART}/extra-${EXTRA[k.extra]}.svg`))));
+  const item = [
+    [box(98, 69, 9, 9, 2.5, PAPER), at(104.5, 70.5, 6, 6).rounded(3 * u).border(1.2 * u).border_color(INK)],
+    [dot(99, 67, 4, "#6f9a5b"), dot(105, 63.5, 4.5, "#8fb878"), dot(109, 68, 4, "#5e9450"), box(98, 71, 12, 7, 2, "#c8704f")],
+    [box(95, 74, 16, 4, 1, "#c0504d"), box(96, 70, 14, 4, 1, "#4f7fa8"), box(97, 66, 12, 4, 1, "#d9a441")],
+    // A little sprout that keeps the agent company.
+    [box(102.5, 62, 5, 6, 2.5, "#6f9a5b"), dot(104, 72, 6, PAPER), at(101.2, 70.7, 1.7, 1.7).rounded(u).bg(INK), at(105.2, 70.7, 1.7, 1.7).rounded(u).bg(INK)],
+  ][k.item];
+
+  return div().relative().flex_none().w(FIG_W * u).h(FIG_H * u)
+    .child(at(62, 0, 5, 5).rounded(2.5 * u).bg(t.raised))
+    .child(at(59, 6, 3, 3).rounded(1.5 * u).bg(t.raised))
     .child(at(0, 8, FIG_W, FIG_H - 8)
-      .child(box(33, 30, 54, 52, 10, t.border))
-      .when(st === "blocked", (el) => el.child(at(81, 14, 16, 48)
-        .loop("top", { from: 14 * u, to: 8 * u, period: 600 })
-        .child(box(3.5, 9, 9, 38, 4, shirt)).child(box(1.5, 0, 13, 13, 6.5, skin))))
-      .child(at(36, 52, 48, 36).rounded_tl(14 * u).rounded_tr(14 * u).bg(shirt))
+      .child(box(36, 38, 48, 46, 12, CHAIR))
+      .when(Boolean(behind), (el) => el.children(shape(`hair-${behind}`, hair)))
+      .when(st === "blocked", (el) => el.child(at(83, 12, 16, 52)
+        .loop("top", { from: 12 * u, to: 7 * u, period: 600 })
+        .child(box(3, 12, 10, 40, 5, shirt)).child(dot(8, 7, 7, skin))))
+      .child(box(42, 52, 36, 32, 14, shirt))
+      .child(box(33, 58, 10, 21, 5, shirt))
+      .when(st !== "blocked", (el) => el.child(box(77, 58, 10, 21, 5, shirt)))
       .child(head)
-      .child(at(38, 60, 44, 28).rounded(5 * u).bg(t.raised).border_1().border_color(st === "working" ? t.working : t.border)
-        .flex().items_center().justify_center().when(Boolean(pic), (el) => el.child(pic)))
-      .child(box(4, 86, 112, 6, 3, t.border))
-      .when(st === "working", (el) => el.child(at(86, 22, 30, 16).text_size(14 * u).font_bold().text_color(t.working).frames(["·", "··", "···", ""], 350)))
-      .when(st === "blocked", (el) => el.child(at(99, 0, 18, 18).rounded(9 * u).bg(t.blocked)
-        .flex().items_center().justify_center().text_size(12 * u).font_bold().text_color(t.background).child("!")
-        .loop("opacity", { from: 0.5, to: 1, period: 900 })))
-      .when(st === "done", (el) => el.child(at(88, 8, 20, 20).rounded(10 * u).bg(t.done)
+      .child(box(4, 78, 112, 8, 4, WOOD))
+      .child(at(10, 85, 100, 15).rounded_bl(4 * u).rounded_br(4 * u).bg(WOOD_DARK).border(1.2 * u).border_color(INK))
+      .when(plate != null, (el) => el.child(at(52, 89, 16, 8).rounded(2 * u).bg("#00000040")
+        .flex().items_center().justify_center().text_size(6.5 * u).font_semibold().text_color("#ffffffd8").child(String(plate))))
+      .child(box(44, 55, 32, 24, 4, LID).flex().items_center().justify_center().when(Boolean(pic), (el) => el.child(pic)))
+      .when(busy, (el) => el.child(at(58.7, 56.7, 2.6, 2.6).rounded(1.3 * u).bg(t.working).loop("opacity", { from: 0.25, to: 1, period: 1000 })))
+      .child(dot(36, 78, 5, skin).when(busy, (el) => el.loop("top", { from: 73 * u, to: 71.5 * u, period: 380 })))
+      .when(st !== "blocked", (el) => el.child(dot(84, 78, 5, skin).when(busy, (el) => el.loop("top", { from: 73 * u, to: 71.5 * u, period: 520 }))))
+      .children(item)
+      .when(st === "blocked", (el) => el.child(box(98, 0, 18, 18, 9, t.blocked)
+        .flex().items_center().justify_center().text_size(12 * u).font_bold().text_color("#ffffff").child("!")
+        .loop("opacity", { from: 0.55, to: 1, period: 900 })))
+      .when(st === "done", (el) => el.child(box(94, 8, 20, 20, 10, t.done)
         .flex().items_center().justify_center().loop("top", { from: 8 * u, to: 4 * u, period: 1600 })
-        .child(svg(`${ICON}/check.svg`).size(12 * u).text_color(t.background))))
-      .when(st === "idle", (el) => el.child(at(84, 6, 34, 16).text_size(11 * u).font_semibold().text_color(t.muted).frames(["z", "zZ", "zZz", ""], 700))));
+        .child(svg(`${ICON}/check.svg`).size(12 * u).text_color("#ffffff"))))
+      .when(st === "idle", (el) => el.child(at(94, 0, 26, 16).text_size(11 * u).font_semibold().text_color(t.muted).frames(["z", "zZ", "zZz", ""], 700))));
 }
 
 export default class AgentBoard extends View {
@@ -329,22 +352,45 @@ export default class AgentBoard extends View {
     const sub = [f.where || a.program?.name, f.machine].filter(Boolean).join(" · ");
     const k = Math.min(u, TEXT_MAX);
     const say = 11 * k;
-    return v_flex().id(`seat-${a.address}`).relative().flex_none().w(SEAT_W * u).px(8 * u).pt(8 * u).pb(7).gap(2).items_center().rounded(10)
-      .bg(t.surface).border_1().border_color(on ? t.accent : a.status === "blocked" ? t.blocked + "88" : t.border)
+    // No box around a seat: only the selected one is marked, and the one under the pointer.
+    return v_flex().id(`seat-${a.address}`).flex_none().w(SEAT_W * u).px(8 * u).py(4).gap(2).items_center().rounded(14)
+      .border_1().border_color(on ? t.accent + "aa" : "#00000000").when(on, (el) => el.bg(t.accent + "1c"))
       // Under the conversation window a seat takes no pointer.
       .when(!this.talk, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { this.sel = this.talk = a.address; cx.notify(); }))
       .child(v_flex().id(`say-${a.address}`).w_full().h(say * 3 + 12).flex_none().justify_end().tooltip(f.state.text)
-        .child(div().w_full().max_h(say * 3 + 8).overflow_hidden().px(7).py(3).rounded(8).bg(t.raised)
+        .child(div().w_full().max_h(say * 3 + 8).overflow_hidden().px(7).py(3).rounded(12).bg(t.raised)
           .border_1().border_color(quiet ? t.border : f.state.color + "99")
           .text_center().text_size(say).text_color(quiet ? t.muted : t.foreground).child(f.state.text)))
-      .child(figure(t, a, this.looks.get(a.address) ?? 0, u))
+      .child(figure(t, a, this.looks.get(a.address) ?? 0, u, index < 9 ? index + 1 : null))
       .child(div().id(`name-${a.address}`).w_full().truncate().text_center().text_size(12 * k).font_semibold().tooltip(f.title).child(f.title))
       .child(h_flex().w_full().gap(5).items_center().justify_center().text_size(10.5 * k).text_color(t.dim)
         .child(div().min_w(0).truncate().child(sub))
-        .when(a.since != null, (el) => el.child(div().flex_none().child(span(now - a.since)))))
-      .when(index < 9, (el) => el.child(div().absolute().left(6).top(6).w(16).h(16).rounded(4).border_1().border_color(t.border).bg(t.surface)
-        .text_size(10).text_color(t.dim).flex().items_center().justify_center().child(String(index + 1))));
+        .when(a.since != null, (el) => el.child(div().flex_none().child(span(now - a.since)))));
+  }
+
+  // The back wall: windows on the day or the night, a whiteboard and the time.
+  wall(t, h, width, now) {
+    const tall = h - 22;
+    const hour = new Date(now).getHours();
+    const pane = `${ART}/window-${hour >= 6 && hour < 18 ? "day" : "night"}.svg`;
+    const each = Math.max(1, Math.min(3, Math.floor((width - tall * 4) / (tall * 4.4))));
+    const panes = () => Array.from({ length: each }, () => image(pane).flex_none().h(tall).w(tall * 1.6));
+    return h_flex().flex_none().h(h).px(20).items_center().justify_around().bg(t.raised).border_b(4).border_color(t.border)
+      .children(panes())
+      .child(image(`${ART}/whiteboard.svg`).flex_none().h(tall).w(tall * 1.875))
+      .child(div().flex_none().px(10).h(Math.round(tall * 0.42)).rounded(6).bg(t.background).border_1().border_color(t.border)
+        .flex().items_center().text_size(Math.round(tall * 0.24)).font_bold().text_color(t.foreground).child(clock(now, false)))
+      .children(panes());
+  }
+
+  // What stands on the floor under the desks when there is room: `h` is the tallest piece.
+  lounge(h) {
+    const piece = (name, tall, ratio) => image(`${ART}/${name}.svg`).flex_none().h(tall).w(tall * ratio);
+    return h_flex().absolute().left(18).right(18).bottom(6).items_end().justify_between()
+      .child(h_flex().items_end().gap(h * 0.06).child(piece("shelf", h, 90 / 110)).child(piece("plant", h * 0.8, 0.6)))
+      .child(piece("lounge", h * 0.85, 300 / 110))
+      .child(h_flex().items_end().gap(h * 0.06).child(piece("plant", h * 0.7, 0.6)).child(piece("stove", h * 0.95, 70 / 110)).child(piece("counter", h * 0.85, 1)));
   }
 
   // The conversation with one agent: its latest instructions with what it answered, newest first, then its tasks
@@ -437,8 +483,17 @@ export default class AgentBoard extends View {
     if (!open) this.talk = null;
     const zoom = settings()?.zoom ?? 1;
     const width = (this.width ?? 1200) / zoom, height = (this.height ?? 800) / zoom;
-    // The floor is the dialog without its padding, the header and the scrollbar's gutter.
-    const { cols, scale } = layout(list.length, width - 34, height - 64);
+    // The room is the dialog without its padding and header; its floor is what the wall leaves, less the gutter of
+    // the scrollbar and a margin above the first row.
+    const wallH = Math.max(70, Math.min(110, Math.round(height * 0.11)));
+    const floorW = width - 36, floorH = height - 66 - wallH - 8;
+    const { cols, scale } = layout(list.length, floorW, floorH);
+    const rowCount = Math.ceil(list.length / cols);
+    const rowsH = rowCount * seatHeight(scale) + Math.max(0, rowCount - 1) * SEAT_GAP;
+    const loungeH = loungeHeight(floorW, floorH - rowsH);
+    // What neither the desks nor the lounge take spreads the rows apart, as aisles, and the seats of a row a little.
+    const aisle = Math.max(0, Math.floor((floorH - rowsH - (loungeH ? loungeH + 12 : 0)) / (rowCount + 1)));
+    const between = SEAT_GAP + Math.max(0, Math.min(SEAT_W * scale * 0.25, (floorW - cols * SEAT_W * scale - (cols - 1) * SEAT_GAP) / (cols + 1)));
     const n = { blocked: 0, done: 0, working: 0, idle: 0 };
     for (const a of list) if (a.status in n) n[a.status]++;
 
@@ -460,9 +515,14 @@ export default class AgentBoard extends View {
     const rows = [];
     for (let i = 0; i < list.length; i += cols) rows.push(list.slice(i, i + cols));
     // Rows are as wide as a full one, so a short last row starts under the first seat.
-    const floor = v_flex().id("board-grid").flex_1().min_h(0).gap(SEAT_GAP).pr(6).items_center().overflow_y_scrollbar().track_scroll(this.scroll)
-      .children(rows.map((r, ri) => div().flex().flex_row().flex_none().gap(SEAT_GAP).w(cols * SEAT_W * scale + (cols - 1) * SEAT_GAP)
+    const desks = v_flex().id("board-grid").absolute().inset_0().pt(8 + aisle).gap(SEAT_GAP + aisle).pr(6).items_center().overflow_y_scrollbar().track_scroll(this.scroll)
+      .children(rows.map((r, ri) => div().flex().flex_row().flex_none().gap(between).w(cols * SEAT_W * scale + (cols - 1) * between)
         .children(r.map((a, ci) => this.seat(t, a, ri * cols + ci, now, scale)))));
+    const room = v_flex().flex_1().min_h(0).rounded(10).overflow_hidden().bg(t.surface).border_1().border_color(t.border)
+      .child(this.wall(t, wallH, floorW, now))
+      .child(div().relative().flex_1().min_h(0)
+        .when(loungeH > 0, (el) => el.child(this.lounge(loungeH)))
+        .child(list.length ? desks : div().p(16).text_color(t.dim).child("還沒有 agent 回報狀態。")));
 
     return v_flex().id("agent-board").relative().track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx, list, cols))
@@ -474,7 +534,7 @@ export default class AgentBoard extends View {
       })
       .size_full().p(14).gap(10).bg(t.popover).text_color(t.foreground).text_size(12.5)
       .child(head)
-      .child(list.length ? floor : div().flex_1().text_color(t.dim).child("還沒有 agent 回報狀態。"))
+      .child(room)
       .when(Boolean(open), (el) => el.child(div().id("talk-scrim").absolute().inset_0().rounded(10).bg("#000000a0")
         .flex().items_center().justify_center()
         .on_click((_e, cx) => { this.talk = null; cx.notify(); })

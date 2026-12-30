@@ -8,19 +8,22 @@ export function seats(list) {
     || x.address.localeCompare(y.address, undefined, { numeric: true }));
 }
 
-// A character is a number: hair style, hair color and shirt (what tells two apart at a glance), then skin and glasses.
-const STYLES = 6, HAIRS = 6, SHIRTS = 6, SKINS = 4;
+// A character is a number: hair style, hair color and shirt (what tells two apart at a glance), then skin, what it
+// wears on its head and what stands on its desk.
+const STYLES = 6, HAIRS = 6, SHIRTS = 6, SKINS = 4, EXTRAS = 5, ITEMS = 4;
 const DISTINCT = STYLES * HAIRS * SHIRTS;
-const LOOKS = DISTINCT * SKINS * 3;
+const LOOKS = DISTINCT * SKINS * EXTRAS * ITEMS;
 
-/** The traits of character `n`; one in three wears glasses. */
+/** The traits of character `n`, each an index into the board's lists. `extra`: glasses, a bow, a straw hat, or (3, 4)
+ *  nothing; `item` on the desk: a mug, a plant, books or a little sprout. */
 export function look(n) {
   return {
     style: n % STYLES,
     hair: Math.floor(n / STYLES) % HAIRS,
     shirt: Math.floor(n / (STYLES * HAIRS)) % SHIRTS,
     skin: Math.floor(n / DISTINCT) % SKINS,
-    glasses: Math.floor(n / (DISTINCT * SKINS)) % 3 === 0,
+    extra: Math.floor(n / (DISTINCT * SKINS)) % EXTRAS,
+    item: Math.floor(n / (DISTINCT * SKINS * EXTRAS)) % ITEMS,
   };
 }
 
@@ -65,6 +68,13 @@ export function layout(n, w, h) {
   }
   return best.scale >= 1 ? { cols: best.cols, scale: best.scale }
     : { cols: Math.max(1, Math.floor((w + SEAT_GAP) / (SEAT_W + SEAT_GAP))), scale: 1 };
+}
+
+/** How tall the lounge under the desks is drawn in a room `w` wide with `spare` height below the last row: what is
+ *  spare up to 280, less in a narrow room (its furniture is 5.8 times as wide as tall); 0 when under 80 would fit. */
+export function loungeHeight(w, spare) {
+  const h = Math.floor(Math.min(280, spare - 12, w / 5.8));
+  return h >= 80 ? h : 0;
 }
 
 /** The seat a direction key moves to in a grid of `cols` columns. It stays put at an edge; going down from above a
