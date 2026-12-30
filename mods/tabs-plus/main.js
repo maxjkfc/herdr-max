@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
+import { agents, spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -149,6 +149,15 @@ export default class Tabs extends View {
           }
         }).child(svg(icon).size(14)).child(label);
     };
+    // The Agent board (every agent in one office), with how many of them wait for you.
+    const waiting = agents().filter((a) => a.status === "blocked").length;
+    const office = h_flex().id("office").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
+      .text_size(12).bg(t.chrome).text_color(t.muted).hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
+      .tooltip(waiting ? `Agent Office：${waiting} 個在等你` : "Agent Office：所有 agent 在做什麼")
+      .on_click(() => run("mod.open", { name: "agent-board" }))
+      .child(svg("mods/workspace-chrome/monitor.svg").size(14)).child("Office")
+      .when(waiting > 0, el => el.child(div().flex_none().px(5).h(15).rounded(8).bg(t.blocked).text_color(t.background)
+        .text_size(10).font_semibold().flex().items_center().child(String(waiting))));
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => this.wheel(e))
@@ -159,6 +168,7 @@ export default class Tabs extends View {
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .child(panelButton("git", "Git", "mods/tabs-plus/graph.svg"))
       .child(panelButton("agent", "Agent", "mods/agent-info/icons/agent.svg"))
+      .child(office)
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs-plus/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs-plus/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs-plus/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));
